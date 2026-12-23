@@ -179,4 +179,8 @@ They do work well together: a good `ensures` kills mutants without another asser
 blood check && blood test
 ```
 
-`src/` is the library and `cli/` the program. `src/elements.blood` is generated: see [third_party/NOTICE.md](third_party/NOTICE.md), which also covers its licence.
+`src/` is the library and `cli/` the program. `src/elements.blood` is generated: see [third_party/NOTICE.md](third_party/NOTICE.md).
+
+## License
+
+[MIT](LICENSE). The script in the HTML report is [mutation-testing-elements](https://github.com/stryker-mutator/mutation-testing-elements), under the [Apache License 2.0](third_party/mutation-testing-elements-LICENSE).
