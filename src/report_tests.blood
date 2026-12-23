@@ -11,7 +11,7 @@ fn sample() -> Report fails { LexError, BadDirective } {
         if v.status is .Killed { v.killed_by = ["t1"] }
         outcomes.push(Outcome { mutant: all[i].clone(), verdict: v })
     }
-    Report { files: [s], outcomes, tests: ["t1"], thresholds: Thresholds {}, elapsed_ms: 1234, kept: 0 }
+    Report { files: [s], outcomes, tests: ["t1"], thresholds: Thresholds {}, elapsed_ms: 1234, kept: 0, untested: 0 }
 }
 
 test "the text shows what was missed, as a change" {
@@ -61,4 +61,11 @@ test "score colours" {
 test "long changes are cut short" {
     assert marked("1\n2\n3\n4\n5\n6", "-") == "- 1\n- 2\n- 3\n- 4\n- 5\n- 6\n"
     assert marked("1\n2\n3\n4\n5\n6\n7", "-") == "- 1\n- 2\n- 3\n- 4\n- 5\n- 6\n- ...\n"
+}
+
+test "the markdown has a table and the changes nobody noticed" {
+    let text = sample()?.markdown()
+    assert text.starts_with("# Mutation score: 50.00\n\n| File | Score |") && text.contains("| All files | 50.00 | 1 | 1 | 1 | 1 | 0 | 0 |\n| a.blood | 50.00 |")
+    assert text.contains("<summary>a.blood: 2 mutants not noticed</summary>") && text.contains(", survived:\n\n```diff\n-     a < 5")
+    assert text.ends_with("```\n\n</details>\n")
 }

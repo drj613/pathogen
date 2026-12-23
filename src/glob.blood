@@ -1,0 +1,66 @@
+/// Path patterns: `*` and `?` within a name, `**` for any number of folders, `{a,b}` for either.
+namespace pathogen
+
+fn is_pattern(path: str) -> bool { path.contains("*") || path.contains("?") || path.contains("{") }
+
+/// `a{b,c}d` as `abd` and `acd`. A `{` that's never closed stands for itself.
+fn alternatives(pattern: str) -> Vec<str> {
+    let open = pattern.find("{") ?? pattern.len()
+    let depth: u64 = 0
+    let from = open + 1
+    let parts: Vec<str> = []
+    for i in open..pattern.len() {
+        let c = pattern.byte(i)
+        if c == '{' { depth += 1 }
+        if c == '}' { depth -= 1 }
+        if (c == ',' && depth == 1) || (c == '}' && depth == 0) {
+            parts.push(pattern[from..i].clone())
+            from = i + 1
+        }
+        if c == '}' && depth == 0 {
+            let out: Vec<str> = []
+            for p in parts { for a in alternatives("${pattern[0..open]}$p${pattern[i + 1..pattern.len()]}") { out.push(a.clone()) } }
+            return out
+        }
+    }
+    [pattern.clone()]
+}
+
+/// Whether one name matches one pattern without `/`. After a mismatch, the last `*` takes one more.
+fn name_matches(pattern: str, name: str) -> bool {
+    let p: u64 = 0
+    let n: u64 = 0
+    let star: Option<(u64, u64)> = .None
+    while n < name.len() {
+        if p < pattern.len() && pattern.byte(p) == '*' {
+            star = .Some((p, n))
+            p += 1
+        } else if p < pattern.len() && (pattern.byte(p) == '?' || pattern.byte(p) == name.byte(n)) {
+            p += 1
+            n += 1
+        } else if star is .Some((sp, sn)) {
+            star = .Some((sp, sn + 1))
+            p = sp + 1
+            n = sn + 1
+        } else { return false }
+    }
+    while p < pattern.len() && pattern.byte(p) == '*' { p += 1 }
+    p == pattern.len()
+}
+
+fn folders_match(pattern: [str], path: [str]) -> bool {
+    // A pattern for a folder holds everything in it.
+    if pattern.is_empty() { return true }
+    if pattern[0] == "**" {
+        for i in 0..=path.len() { if folders_match(pattern[1..pattern.len()], path[i..path.len()]) { return pattern.len() > 1 || !path.is_empty() } }
+        return false
+    }
+    !path.is_empty() && name_matches(pattern[0], path[0]) && folders_match(pattern[1..pattern.len()], path[1..path.len()])
+}
+
+/// Whether `pattern`, a path or a pattern, means `path` or a folder it's in.
+fn covers(pattern: str, path: str) -> bool {
+    if !is_pattern(pattern) { return is_in(path, pattern) }
+    let names = path.split("/")
+    alternatives(pattern).any({ p => folders_match(p.split("/"), names) })
+}

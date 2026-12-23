@@ -7,7 +7,7 @@ fn saw(tests: Vec<(str, str)>) -> Baseline {
 }
 
 fn past_run(tests: Vec<(str, str)>) -> PastRun {
-    PastRun { code: "code", timeout: 10, tests: [PastTest { name: n.clone(), cone: c.clone() } for (n, c) in tests] }
+    PastRun { code: "code", timeout: 10, thorough: false, tests: [PastTest { name: n.clone(), cone: c.clone() } for (n, c) in tests] }
 }
 
 /// The tests `a`, `b` and `c` as they were.
@@ -19,7 +19,7 @@ fn result(status: str, killed_by: Vec<u64>, covered_by: Vec<u64>) -> PastResult 
 
 fn decided(r: PastResult, now: Baseline, timeout: u64) -> Step {
     let then = before()
-    step(r, then, then.since(PastRun { code: "code", timeout, tests: [] }, now), now, timeout)
+    step(r, then, then.since(PastRun { code: "code", timeout, thorough: false, tests: [] }, now), now, timeout, false)
 }
 
 test "a kill holds as long as one of the tests that failed is the same" {
@@ -27,6 +27,17 @@ test "a kill holds as long as one of the tests that failed is the same" {
     assert decided(r, saw([("a", "1"), ("b", "2"), ("c", "3")]), 10) == .Keep(Verdict { status: .Killed, killed_by: ["a", "b"], covered_by: ["a", "b", "c"], reason: "why" })
     assert decided(r, saw([("a", "9"), ("b", "2"), ("d", "4")]), 10) == .Keep(Verdict { status: .Killed, killed_by: ["b"], covered_by: ["a", "b"], reason: "" })
     assert decided(r, saw([("a", "9"), ("c", "3")]), 10) == .Test
+}
+
+test "a full list of tests that notice needs all of them asked" {
+    let r = result("Killed", [0], [0, 1])
+    let all = saw([("a", "1"), ("b", "2"), ("c", "3")])
+    let then = before()
+    assert step(r, then, then.since(then, all), all, 10, true) == .Test
+    then.thorough = true
+    assert step(r, then, then.since(then, all), all, 10, true) is .Keep(_)
+    let more = saw([("a", "1"), ("b", "2"), ("d", "4")])
+    assert step(r, then, then.since(then, more), more, 10, true) == .Test && step(r, then, then.since(then, more), more, 10, false) is .Keep(_)
 }
 
 test "after a mutant was missed, only new and changed tests are asked" {
@@ -54,7 +65,7 @@ test "a change that didn't compile is only believed if no code changed" {
     assert decided(r, all, 10) == .Keep(Verdict.plain(.CompileError, "why"))
     assert decided(r, saw([("a", "9"), ("b", "2")]), 10) == .Test
     let then = before()
-    assert step(r, then, then.since(PastRun { code: "other", timeout: 10, tests: [] }, all), all, 10) == .Test
+    assert step(r, then, then.since(PastRun { code: "other", timeout: 10, thorough: false, tests: [] }, all), all, 10, false) == .Test
     assert decided(result("RuntimeError", [], []), all, 10) == .Test && decided(result("?", [], []), all, 10) == .Test
 }
 
@@ -170,14 +181,37 @@ test "an incremental run says the same as a new one, with less work" {
         // The only test reaches all of a.blood, so any change there means starting over.
         put(root, "a.blood", CODE.replace("true", "false"))?
         assert run(root, c, false)?.kept == 0
+        // The results of the old code are gone.
+        assert std.json.decode<Past>(std.sys.Fs.read_text("$root/pathogen-report/incremental.json")?)?.results.len() == 4
         // Blood's store is kept as well. One that doesn't work is replaced.
-        assert std.sys.Fs.read_text("$root/.blood/pathogen/x")? == "fine\n"
+        let used = std.sys.Fs.read_text("$root/.blood/pathogen/x")?
+        assert run(root, c, false)?.kept == 4 && std.sys.Fs.read_text("$root/.blood/pathogen/x")? == "${used}fine\nfine\n"
         put(root, ".blood/pathogen/x", "bad")?
-        assert run(root, c, false)?.kept == 4 && std.sys.Fs.read_text("$root/.blood/pathogen/x")? == "fine\n"
+        assert run(root, c, false)?.kept == 4 && std.sys.Fs.read_text("$root/.blood/pathogen/x")? == "fine\nfine\n"
         c.incremental_file = "else.json"
         assert run(root, c, false)?.kept == 0 && exists("$root/else.json")
         assert run(root, c, false)?.kept == 4
         c.incremental = false
         assert run(root, c, false)?.kept == 0
     }
+}
+
+test "a change that didn't compile is tested again after any change to the code" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c = project(root, CODE)?
+        c.mutate = ["b.blood"]
+        c.incremental = true
+        assert verdicts(run(root, c, false)?) == ["CompileError", "CompileError"] && run(root, c, false)?.kept == 2
+        put(root, "c.blood", "namespace a\n")?
+        assert run(root, c, false)?.kept == 0 && run(root, c, false)?.kept == 2
+        put(root, "package.blood", "Package { name: \"a\", version: \"2\" }")?
+        assert run(root, c, false)?.kept == 0
+    }
+}
+
+test "the hash is BLAKE3, shortened" {
+    assert short_hash("") == "af1349b9f5f9a1a6a0404dea36dcc949"
 }

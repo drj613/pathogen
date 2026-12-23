@@ -139,7 +139,7 @@ test "every operator" {
     for (op, near, far) in [("<", "<=", ">="), ("<=", "<", ">"), (">", ">=", "<="), (">=", ">", "<")] {
         assert changed("a $op b")? == "$op $near, $op $far"
     }
-    assert changed("for i in a..=b { c }")? == "..= .." && changed("true, false")? == "true false, false true"
+    assert changed("for i in a..=b { }")? == "..= .." && changed("true, false")? == "true false, false true"
 }
 
 test "every pair of methods, both ways" {
@@ -186,4 +186,40 @@ test "changes come in the order of the text" {
         assert e.lo >= last
         last = e.lo
     }
+}
+
+test "a for loop loses its body" {
+    assert body("for x in xs { f(x) }\na", .BlockStatement)? == ["for x in xs {}\na"]
+    assert body("for x in xs { }\nlet y = [x for x in xs if x > 1]\nwhile a { b() }", .BlockStatement)?.is_empty()
+}
+
+/// The calls that go, from the body of a function with or without a result.
+fn calls(text: str, returns: str) -> Vec<str> fails { LexError } {
+    let s = Source.parse("t.blood", "fn f()$returns {\n$text\n}")?
+    [s.text[e.lo..e.hi].clone() for e in s.edits() if e.mutator is .CallStatement]
+}
+
+test "a call nobody uses the value of goes" {
+    assert calls("a.b(1)\nc(2)?\nd.e { x => x }\nlet y = g()\nh()", " -> u64")? == ["a.b(1)", "c(2)?", "d.e { x => x }"]
+    assert calls("a()\nh()", "")? == ["a()", "h()"] && calls("a()\nh()", " -> ()")? == ["a()", "h()"]
+    // These go on, or aren't calls.
+    assert calls("a()\n    .b()\nx = f()\nx += f()\na[f()]\na() ?? 1\nreturn f()\nassert f()\nlet z = [\n    p(),\n    q()\n]\nx", " -> u64")? == ["a()\n    .b()"]
+    assert calls("let y = a +\n    f()\ny", " -> u64")?.is_empty()
+}
+
+test "a call in a block goes if the block has no use for its value" {
+    assert calls("if a { f()\n g() } else { h() }\nx", " -> u64")? == ["f()", "g()", "h()"]
+    assert calls("if a { f() } else if b { g() } else { h() }\nx", " -> u64")? == ["f()", "g()", "h()"]
+    assert calls("if a { f() } else { h() }", " -> u64")?.is_empty()
+    assert calls("if a { f() } else { h() }", "")? == ["f()", "h()"]
+    assert calls("let y = if a { f() } else { h() }\ny", " -> u64")?.is_empty()
+    assert calls("while a { f() }\nloop { g() }", " -> u64")? == ["f()", "g()"]
+    assert calls("for x in xs { if x { f() } else { g() } }\n1", " -> u64")? == ["f()", "g()"]
+    assert calls("m.with { q => q.go() }\nmatch x { .A => { f()\n g() } }\n1", " -> u64")? == ["m.with { q => q.go() }", "f()"]
+}
+
+test "a call alone in its block isn't changed twice" {
+    assert calls("f()", "")?.is_empty() && calls("for x in xs { f() }\n1", " -> u64")?.is_empty()
+    assert calls("if a { f() }\n1", " -> u64")?.is_empty()
+    assert calls("if a is .Some(x) { f(x) }\n1", " -> u64")? == ["f(x)"]
 }

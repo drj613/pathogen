@@ -1,0 +1,21 @@
+namespace pathogen
+
+test "stars and question marks stay in one name" {
+    assert name_matches("*.blood", "a.blood") && name_matches("a*c*e", "abcde") && name_matches("a*", "a") && name_matches("*ab", "aab")
+    assert !name_matches("*.blood", "a.bloody") && !name_matches("a?", "a") && name_matches("a?", "ab") && !name_matches("a*c", "ab") && !name_matches("", "a")
+    assert covers("src/*.blood", "src/a.blood") && !covers("src/*.blood", "src/x/a.blood") && !covers("*.blood", "src/a.blood")
+}
+
+test "two stars go through folders" {
+    assert covers("**/*.blood", "a.blood") && covers("**/*.blood", "x/y/a.blood") && covers("src/**/gen.blood", "src/gen.blood") && covers("src/**/gen.blood", "src/a/b/gen.blood")
+    assert !covers("src/**/gen.blood", "lib/gen.blood") && covers("src/**", "src/a/b.blood") && !covers("src/**", "lib/a.blood") && !covers("src/**", "src")
+}
+
+test "a folder holds what's in it" {
+    assert covers("src", "src/a/b.blood") && covers("*/gen", "src/gen/b.blood") && !covers("*/gen", "src/generated/b.blood") && covers("", "a")
+}
+
+test "braces give a choice" {
+    assert alternatives("a{b,c{d,e}}f") == ["abf", "acdf", "acef"] && alternatives("a{b") == ["a{b"] && alternatives("{a,b}{c,d}") == ["ac", "ad", "bc", "bd"]
+    assert covers("src/{a,b}.blood", "src/b.blood") && !covers("src/{a,b}.blood", "src/c.blood")
+}

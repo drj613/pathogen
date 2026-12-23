@@ -1,0 +1,39 @@
+namespace pathogen
+
+test "a diff tells which lines are new" {
+    let d = read_diff("diff --git a/a.blood b/a.blood\n--- a/a.blood\n+++ b/a.blood\n@@ -1 +1,2 @@ fn f()\n-x\n+++ b/no.blood\n+@@ -1 +1 @@\n@@ -9,2 +10,0 @@\n-a\n-b\n@@ -20,0 +19 @@\n+c\n\\ No newline at end of file\ndiff --git a/b.blood b/b.blood\n--- a/b.blood\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n")
+    assert d.len() == 1 && (d.get("a.blood") ?? []) == [Lines { first: 1, last: 2 }, Lines { first: 19, last: 19 }]
+}
+
+test "a mutant counts if any of its lines changed" {
+    let m = quick_mutant(0, "f")
+    m.from.line = 4
+    m.to.line = 6
+    assert m.is_on([Lines { first: 1, last: 4 }]) && m.is_on([Lines { first: 6, last: 9 }]) && m.is_on([Lines { first: 5, last: 5 }])
+    assert !m.is_on([Lines { first: 1, last: 3 }, Lines { first: 7, last: 9 }]) && !m.is_on([])
+}
+
+test "only changed code is mutated, in a folder of a repository too" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let top = t.path()
+        let root = "$top/sub"
+        let c = project(root, CODE)?
+        c.since = "HEAD"
+        assert plan_error(root, c)?.contains("git merge-base failed")
+        let _ = git(top, ["init", "-q"])?
+        let _ = git(top, ["add", "."])?
+        let _ = git(top, ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "t"])?
+        assert plan(root, c)?.mutants.is_empty()
+        let r = run(root, c, false)?
+        assert r.outcomes.is_empty() && r.passes()
+        put(root, "a.blood", CODE.replace("true", "false"))?
+        put(root, "new.blood", "namespace a\nfn yes() -> bool { true }\n")?
+        assert ["${m.file}:${m.from.line} ${m.edit.mutator.name()}" for m in plan(root, c)?.mutants] == ["a.blood:2 FunctionBody", "a.blood:2 FunctionBody", "a.blood:3 BooleanLiteral", "new.blood:2 FunctionBody", "new.blood:2 BooleanLiteral"]
+        c.since = "nope"
+        assert plan_error(root, c)?.contains("nope")
+        c.since = "--all"
+        assert plan_error(root, c)?.contains("isn't a commit")
+    }
+}

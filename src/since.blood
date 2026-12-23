@@ -1,0 +1,73 @@
+/// Which lines changed since a commit, according to Git.
+namespace pathogen
+
+@derive(Copy, Eq, Show)
+struct Lines { first: u64, last: u64 }
+
+fn git(dir: str, args: [str]) -> str needs { std.sys.Process } fails { Problem } {
+    let cmd = std.sys.command("git")
+    std.sys.in_dir(mut cmd, dir)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { kind, .. } => fail Problem { message: "`since` needs git, and that didn't start: $kind" }
+    }
+    if !(out.status is .Code { code: 0 }) { fail Problem { message: "git ${args[0]} failed: ${last_lines(out.stderr, out.stdout)}" } }
+    out.stdout.clone()
+}
+
+/// The number at the start of `text`.
+fn leading_number(text: str) -> u64 {
+    let end: u64 = 0
+    while end < text.len() && is_digit(text.byte(end)) { end += 1 }
+    text[0..end].parse_u64() ?? 0
+}
+
+/// Reads a diff without context lines: for each file, the lines that are new or different now.
+fn read_diff(diff: str) -> Map<str, Vec<Lines>> {
+    let out: Map<str, Vec<Lines>> = Map.new()
+    let file = ""
+    // Lines of the current hunk still to come. They can look like anything.
+    let left: u64 = 0
+    for line in diff.split("\n") {
+        if left > 0 {
+            if line.starts_with("+") || line.starts_with("-") { left -= 1 }
+            continue
+        }
+        if line.starts_with("+++ ") { file = if line.starts_with("+++ b/") { line[6..line.len()].trim_end().clone() } else { "" } }
+        if !line.starts_with("@@ -") { continue }
+        // `@@ -12,3 +14,2 @@`, where `,1` is left out.
+        let parts = line.split(" ")
+        if parts.len() < 3 { continue }
+        let old = count_of(parts[1])
+        let new = count_of(parts[2])
+        left = old + new
+        if new == 0 || file.is_empty() { continue }
+        let first = leading_number(parts[2][1..parts[2].len()])
+        let known = out.get(file) ?? []
+        known.push(Lines { first, last: first + new - 1 })
+        out.insert(file.clone(), known)
+    }
+    out
+}
+
+fn count_of(range: str) -> u64 {
+    let comma = range.find(",") ?? range.len()
+    if comma == range.len() { 1 } else { leading_number(range[comma + 1..range.len()]) }
+}
+
+/// The lines that differ from where this branch left `commit`, by path from `root`. Files Git
+/// doesn't know yet are new from start to end.
+fn changed_since(root: str, commit: str) -> Map<str, Vec<Lines>> needs { std.sys.Process } fails { Problem } {
+    if commit.starts_with("-") { fail Problem { message: "`$commit` isn't a commit" } }
+    let base = git(root, ["merge-base", commit.clone(), "HEAD"])?
+    let out = read_diff(git(root, [
+        "-c", "core.quotepath=off", "diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv",
+        "--src-prefix=a/", "--dst-prefix=b/", "--relative", base.trim(), "--", "*.blood",
+    ])?)
+    for path in git(root, ["ls-files", "--others", "--exclude-standard", "-z", "--", "*.blood"])?.split("\0") {
+        if !path.is_empty() { out.insert(path.clone(), [Lines { first: 1, last: std.u64.MAX }]) }
+    }
+    out
+}
+
+fn Mutant.is_on(m: Mutant, lines: Vec<Lines>) -> bool { lines.any({ l => m.from.line <= l.last && m.to.line >= l.first }) }

@@ -5,17 +5,21 @@ const ABOUT: str = "Mutation testing for Blood: changes your code and checks tha
 
 @derive(cli.Command)
 struct Cli {
-    @cli.Command(positional: true, value_name: "TARGET", help: "files, folders or lines (src/a.blood:10-20) to mutate; default: the current folder") targets: Vec<str>,
+    @cli.Command(positional: true, value_name: "TARGET", help: "files, folders, patterns (src/**/*.blood) or lines (src/a.blood:10-20) to mutate; ! in front leaves out; default: the current folder") targets: Vec<str>,
     @cli.Command(short: "l", help: "print the mutants without testing them") list: bool,
     @cli.Command(short: "j", value_name: "N", help: "mutants to test at once") workers: Option<u64>,
     @cli.Command(short: "t", long: "test", value_name: "TEST", help: "a target for `blood test` (repeatable); default: every test") tests: Vec<str>,
-    @cli.Command(short: "e", value_name: "PATH", help: "a file or folder to leave alone (repeatable)") exclude: Vec<str>,
+    @cli.Command(short: "e", value_name: "PATH", help: "a file, folder or pattern to leave alone (repeatable)") exclude: Vec<str>,
     @cli.Command(short: "m", long: "mutator", value_name: "NAME", help: "use only this mutator (repeatable)") mutators: Vec<str>,
     @cli.Command(long: "exclude-mutator", value_name: "NAME", help: "leave this mutator out (repeatable)") exclude_mutators: Vec<str>,
     @cli.Command(value_name: "SECONDS", help: "how long one test may take; default: 10") timeout: Option<u64>,
-    @cli.Command(short: "r", long: "reporter", value_name: "NAME", help: "text, json or html (repeatable); default: text") reporters: Vec<str>,
-    @cli.Command(short: "o", value_name: "FOLDER", help: "where the json and html reports go; default: pathogen-report") output: Option<str>,
+    @cli.Command(short: "r", long: "reporter", value_name: "NAME", help: "text, json, html or markdown (repeatable); default: text") reporters: Vec<str>,
+    @cli.Command(short: "o", value_name: "FOLDER", help: "where the reports go that are files; default: pathogen-report") output: Option<str>,
     @cli.Command(long: "break", value_name: "PERCENT", help: "exit with 1 if the score is lower than this") fail_below: Option<u64>,
+    @cli.Command(value_name: "COMMIT", help: "only mutate lines that changed since this Git commit, branch or tag") since: Option<str>,
+    @cli.Command(long: "disable-bail", help: "go on after a test fails, to list every test that notices a mutant") disable_bail: bool,
+    @cli.Command(long: "dry-run", help: "only run the tests without changes, and count the mutants") dry_run: bool,
+    @cli.Command(help: "write a pathogen.json with the default settings") init: bool,
     @cli.Command(short: "i", help: "only test what may have changed since the last run with this option") incremental: bool,
     @cli.Command(long: "incremental-file", value_name: "FILE", help: "where to keep the results for that; default: incremental.json in the output folder") incremental_file: Option<str>,
     @cli.Command(help: "with --incremental: test everything again") force: bool,
@@ -36,6 +40,9 @@ fn Cli.over(c: Cli, move base: Config) -> Config {
     out.workers = c.workers ?? out.workers
     out.timeout = c.timeout ?? out.timeout
     out.thresholds.fail_below = c.fail_below ?? out.thresholds.fail_below
+    out.disable_bail = out.disable_bail || c.disable_bail
+    out.dry_run = out.dry_run || c.dry_run
+    if c.since is .Some(s) { out.since = s.clone() }
     out.incremental = out.incremental || c.incremental
     out.force = out.force || c.force
     if c.incremental_file is .Some(f) { out.incremental_file = f.clone() }
@@ -59,21 +66,33 @@ fn act(c: Cli, start: str) -> u8
     fails { Problem, std.sys.IoError }
 {
     let settings = std.path.join(start, c.config ?? CONFIG_FILE)
-    if c.config is .Some(path) { if !exists(settings) { fail Problem { message: "$path: not found" } } }
+    if c.config is .Some(path) { if !c.init && !exists(settings) { fail Problem { message: "$path: not found" } } }
+    if c.init {
+        if exists(settings) { fail Problem { message: "${c.config ?? CONFIG_FILE} is already there" } }
+        std.sys.write_text(settings, "${std.json.encode_pretty(Config {})}\n")?
+        std.sys.Stdio.eprintln("Wrote ${c.config ?? CONFIG_FILE}")
+        return 0
+    }
     let config = c.over(Config.read(settings)?)
     if c.list {
         std.sys.Stdio.write_out(list_text(plan(start, config)?))?
         return 0
     }
     let r = run(start, config, !c.quiet)?
+    if config.dry_run {
+        let held = if r.kept > 0 { ", and ${counted(r.kept, "result")} from earlier runs still ${if r.kept == 1 { "holds" } else { "hold" }}" } else { "" }
+        say("${counted(r.tests.len(), "test")} passed. ${counted(r.untested, "mutant")} to test$held")
+        return 0
+    }
+    if r.outcomes.is_empty() && !config.since.is_empty() { std.sys.Stdio.eprintln("Nothing to mutate changed since ${config.since}") }
     for name in config.reporters {
         if name == "text" {
             let colour = std.sys.Stdio.is_tty(1) && std.sys.Env.var_non_empty("NO_COLOR") is .None
             std.sys.Stdio.write_out(r.text(colour))?
         } else {
-            let path = "${config.output}/mutation.$name"
+            let path = "${config.output}/mutation.${if name == "markdown" { "md" } else { name }}"
             std.sys.Fs.make_dir_all(std.path.join(start, config.output))?
-            std.sys.write_text(std.path.join(start, path), if name == "json" { r.json() } else { r.html() })?
+            std.sys.write_text(std.path.join(start, path), if name == "json" { r.json() } else if name == "html" { r.html() } else { r.markdown() })?
             std.sys.Stdio.eprintln("Wrote $path")
         }
     }

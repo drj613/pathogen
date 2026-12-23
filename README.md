@@ -8,7 +8,7 @@ The idea and most of the names come from [Stryker](https://stryker-mutator.io/).
 
 > Early days: Pathogen 0.1.0 was built for and tested with Blood 0.0.21 on Linux. Blood itself still changes often.
 >
-> This page describes `main`. Not in v0.1.0 yet: incremental runs.
+> This page describes `main`. Not in v0.1.0 yet: `-i`, `--since`, `--dry-run`, `--disable-bail`, `--init`, patterns, the Markdown report, the progress bar, and the `BlockStatement` and `CallStatement` mutators.
 
 ## Install
 
@@ -30,7 +30,10 @@ Run it in your project:
 pathogen                         # everything in the current folder
 pathogen src/price.blood         # one file
 pathogen src/price.blood:10-40   # some of its lines
+pathogen 'src/**/*.blood' '!src/gen'   # patterns, and ! to leave something out
+pathogen --since main            # only lines changed since this branch left main
 pathogen --list                  # show the mutants without testing them
+pathogen --dry-run               # only run the tests without changes, and count the mutants
 pathogen -i                      # only test what changed since the last `pathogen -i`
 pathogen -r text -r html         # also write pathogen-report/mutation.html
 ```
@@ -44,8 +47,8 @@ Survived EqualityOperator shop.blood:6:14
 Reached by example.a total adds everything up, example.big orders get a discount
 
 File         Score   Killed  Timeout Survived   No cov   Errors  Ignored
-All files    68.00       17        0        2        6        0        0
-shop.blood   68.00       17        0        2        6        0        0
+All files    69.23       18        0        2        6        0        0
+shop.blood   69.23       18        0        2        6        0        0
 ```
 
 So no test buys for exactly 10,000 cents. Adding `assert discounted(10_000) == 9_000` kills that mutant.
@@ -91,7 +94,19 @@ It also keeps a copy of Blood's own cache in `.blood/pathogen`, which makes the 
 
 ### In CI
 
-`pathogen --break 75` exits with 1 if the score is below 75. It exits with 2 if it couldn't run, for example because a test already fails. The whole project can take a while, so consider giving it only the files that matter most.
+`pathogen --break 75` exits with 1 if the score is below 75. It exits with 2 if it couldn't run, for example because a test already fails.
+
+The whole project can take a while. For a pull request, test only the lines it changes, and show the result on the job's page:
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0   # --since needs the history
+- run: pathogen --since origin/${{ github.base_ref }} -r text -r markdown
+- run: cat pathogen-report/mutation.md >> "$GITHUB_STEP_SUMMARY"
+```
+
+If no code changed, that passes without running anything. `--since` looks at changed code, not at changed tests. `-i` handles both.
 
 ## Mutators
 
@@ -101,7 +116,9 @@ It also keeps a copy of Blood's own cache in `.blood/pathogen`, which makes the 
 | `AssignmentOperator` | `+=` ↔ `-=`, `*=` ↔ `/=`, `&=` ↔ <code>&#124;=</code>, and so on |
 | `ArrayLiteral` | `[a, b]` → `[]` |
 | `BitwiseOperator` | `&` ↔ <code>&#124;</code>, `<<` ↔ `>>`, `^` → `&` |
+| `BlockStatement` | the body of a `for` → nothing |
 | `BooleanLiteral` | `true` ↔ `false`, `!x` → `x` |
+| `CallStatement` | a call whose value nothing uses, such as `log.add(x)` on its own line → nothing |
 | `ConditionalExpression` | an `if` condition → `true` and `false`, a `while` condition → `false` |
 | `EqualityOperator` | `==` ↔ `!=`; `<` → `<=` and `>=`, and likewise for the others |
 | `FallbackOperator` | `a ?? b` → `b` |
@@ -129,18 +146,21 @@ Without `next-line`, a comment holds until `restore` or the end of the file. The
 
 ## Settings
 
-Everything in `pathogen.json` is optional. These are the defaults:
+Everything in `pathogen.json` is optional. `pathogen --init` writes one with the defaults. These are the defaults:
 
 ```json
 {
     "mutate": [],
     "exclude": [],
+    "since": "",
     "mutators": [],
     "excludeMutators": [],
     "tests": [],
     "workers": 0,
     "timeout": 10,
     "thresholds": { "high": 80, "low": 60, "break": 0 },
+    "disableBail": false,
+    "dryRun": false,
     "reporters": ["text"],
     "output": "pathogen-report",
     "incremental": false,
@@ -150,12 +170,14 @@ Everything in `pathogen.json` is optional. These are the defaults:
 }
 ```
 
-- `mutate` and `exclude` take files and folders, not patterns. Empty means everything in the current folder.
+- `mutate` and `exclude` take files, folders and patterns: `*` and `?` within a name, `**` for any folders, `{a,b}` for either. In `mutate`, a `!` in front leaves something out. Empty means everything in the current folder.
+- `since` is a Git commit, branch or tag. Lines count as changed if they differ from where your branch left it, committed or not.
 - `tests` takes what `blood test` takes. Empty means every test.
 - `workers` is how many mutants to test at once. 0 means one for each core, up to 8.
 - `timeout` is in seconds, for one test.
 - `high` and `low` only choose colours. `break` is the score below which the run fails.
-- `reporters` can be `text`, `json` and `html`. The JSON is Stryker's [report format](https://github.com/stryker-mutator/mutation-testing-elements), so tools made for that can read it.
+- `disableBail` goes on after a test fails, so the report lists every test that notices a mutant. It's slower.
+- `reporters` can be `text`, `json`, `html` and `markdown`. The JSON is Stryker's [report format](https://github.com/stryker-mutator/mutation-testing-elements), so tools made for that can read it.
 - `incrementalFile` is where `incremental` keeps its results. Empty means `incremental.json` in `output`.
 
 `pathogen --help` lists the same settings as options. An option replaces the setting, except that `--exclude` and `--exclude-mutator` add to it.
@@ -186,7 +208,7 @@ Stryker builds all mutants into one program and switches between them. Blood tra
 
 ### Speed
 
-The example's 25 mutants take about 3 seconds on 4 cores. Larger projects take longer for each mutant. Tests that use files, processes or the network slow every mutant down, because Blood runs them again each time. Use `--test` to leave them out.
+The example's 26 mutants take about 3 seconds on 4 cores. Larger projects take longer for each mutant. Tests that use files, processes or the network slow every mutant down, because Blood runs them again each time. Use `--test` to leave them out.
 
 ### Limits
 

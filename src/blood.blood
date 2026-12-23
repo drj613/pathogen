@@ -62,7 +62,9 @@ pub struct Verdict {
 struct Baseline { cones: Map<str, str>, names: Vec<str> }
 
 /// How to call the compiler.
-struct Tool { blood: str, tests: Vec<str>, timeout: u64 }
+///
+/// With `thorough`, tests go on after one fails.
+struct Tool { blood: str, tests: Vec<str>, timeout: u64, thorough: bool }
 
 /// No run may take longer than this. Tests have a limit of their own, so this is for the rest.
 const LONGEST_RUN_NS: u64 = 900_000_000_000
@@ -82,7 +84,10 @@ fn Tool.test(t: Tool, dir: str, stop_early: bool) -> TestRun needs { std.sys.Pro
     for a in ["--timeout", "${t.timeout}"] { std.sys.arg(mut cmd, a) }
     if stop_early { std.sys.arg(mut cmd, "--fail-fast") }
     for a in t.tests { std.sys.arg(mut cmd, a) }
-    let out = std.sys.Process.run_status(cmd)?
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail Problem { message: "can't find `${t.blood}`: is Blood installed and on your PATH? (see --blood)" }
+        _ => ?
+    }
     try { std.json.decode<TestRun>(out.stdout)? } catch {
         std.json.Bad { .. } => fail Problem { message: "`${t.blood} test --json` gave no answer Pathogen can read. ${last_lines(out.stderr, out.stdout)}" }
     }

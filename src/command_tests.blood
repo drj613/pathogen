@@ -59,3 +59,41 @@ test "the list shows each change on a line" {
         assert list_text(plan(root, Config {})?) == "a.blood:4:17 FunctionBody !g() -> true (ignored)\na.blood:4:17 FunctionBody !g() -> false (ignored)\na.blood:5:5 BooleanLiteral ! -> (nothing) (ignored: why)\na.blood:7:9 FunctionBody h() -> (nothing) (ignored)\na.blood:9:9 FunctionBody j() -> (nothing)\n5 mutants in 1 file\n"
     }
 }
+
+test "a dry run tests nothing, and says how much there is" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c = project(root, CODE)?
+        assert command_in(root, ["-q", "--dry-run", "-r", "json", "--blood", "$root/blood.sh"]) == 0 && !exists("$root/pathogen-report")
+        c.dry_run = true
+        c.mutate = ["a.blood"]
+        let r = run(root, c, false)?
+        assert r.outcomes.is_empty() && r.untested == 4 && r.kept == 0 && r.tests == ["t"]
+    }
+}
+
+test "init writes the defaults once" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        assert command_in(root, ["--init"]) == 0
+        assert std.json.encode(Config.read("$root/pathogen.json")?) == std.json.encode(Config {})
+        assert command_in(root, ["--init"]) == 2 && command_in(root, ["--init", "--config", "b.json"]) == 0 && exists("$root/b.json")
+    }
+}
+
+test "options for what to test and how" {
+    let spec = cli.root("pathogen", "")
+    cli.Command.spec<Cli>(mut spec, cli.ROOT_CMD)
+    let c = cli.Command.decode<Cli>(cli.matches(move spec, ["-i", "--since", "main", "--disable-bail", "--force", "--incremental-file", "x.json", "--dry-run"])?, cli.ROOT_CMD)?
+    let got = c.over(Config {})
+    assert got.incremental && got.since == "main" && got.disable_bail && got.force && got.incremental_file == "x.json" && got.dry_run
+    let other = cli.root("pathogen", "")
+    cli.Command.spec<Cli>(mut other, cli.ROOT_CMD)
+    let none = cli.Command.decode<Cli>(cli.matches(move other, [])?, cli.ROOT_CMD)?
+    let kept = none.over(Config { since: "v1", disable_bail: true, incremental: true })
+    assert kept.since == "v1" && kept.disable_bail && kept.incremental && !kept.force && !kept.dry_run
+}

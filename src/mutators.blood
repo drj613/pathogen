@@ -11,8 +11,12 @@ pub enum Mutator {
     ArrayLiteral
     /// `&` and `|`, `<<` and `>>`, `^` to `&`.
     BitwiseOperator
+    /// The body of a `for` to nothing.
+    BlockStatement
     /// `true` and `false`, and `!x` to `x`.
     BooleanLiteral
+    /// A call whose value nothing uses, as in `log.add(x)` on a line of its own, to nothing.
+    CallStatement
     /// The condition of an `if` to `true` and to `false`, that of a `while` to `false`.
     ConditionalExpression
     /// `==` and `!=`, and each of `<`, `<=`, `>`, `>=` to its neighbour and its opposite.
@@ -33,9 +37,9 @@ pub enum Mutator {
     UnaryOperator
 }
 
-pub const MUTATORS: [Mutator; 14] = [
-    .ArithmeticOperator, .AssignmentOperator, .ArrayLiteral, .BitwiseOperator, .BooleanLiteral,
-    .ConditionalExpression, .EqualityOperator, .FallbackOperator, .FunctionBody, .LogicalOperator,
+pub const MUTATORS: [Mutator; 16] = [
+    .ArithmeticOperator, .AssignmentOperator, .ArrayLiteral, .BitwiseOperator, .BlockStatement, .BooleanLiteral,
+    .CallStatement, .ConditionalExpression, .EqualityOperator, .FallbackOperator, .FunctionBody, .LogicalOperator,
     .MethodCall, .RangeBound, .StringLiteral, .UnaryOperator,
 ]
 
@@ -189,6 +193,84 @@ fn condition_end(s: Source, from: u64, hi: u64) -> Option<u64> {
     if i == from { .None } else { .Some(i) }
 }
 
+/// A block that belongs to an `if`, `else` or loop.
+@derive(Copy)
+struct Block {
+    keyword: Keyword
+    /// The `if` it belongs to isn't part of a larger expression.
+    statement: bool
+    /// Making the condition `false` does the same as emptying the block.
+    covered: bool
+}
+
+@derive(Copy)
+enum Keyword { If, Else, For, Other }
+
+/// Whether a statement can start at token `i`: after `{`, or on a new line after a whole value.
+fn starts_statement(s: Source, i: u64, lo: u64) -> bool {
+    i == lo || s.word(i - 1) == "{" || (s.tokens[i].newline && ends_value(s, i - 1))
+}
+
+/// The blocks between `lo` and `hi`, by their `{`.
+fn blocks(s: Source, lo: u64, hi: u64) -> Map<u64, Block> {
+    let out: Map<u64, Block> = Map.new()
+    for i in lo..hi {
+        let w = s.word(i)
+        if !one_of(w, ["if", "else", "for", "while", "loop"]) || s.word(i - 1) == "." { continue }
+        if w == "else" && s.word(i + 1) == "if" { continue }
+        let open = i + 1
+        while open < hi && !one_of(s.word(open), ["{", ")", "]", "}"]) { open = s.skip(open) }
+        if s.word(open) != "{" { continue }
+        // `} else {` and `} else if .. {` go with the `if` before.
+        let link = if w == "else" { i } else if i > lo && s.word(i - 1) == "else" { i - 1 } else { 0 }
+        let before = if link > 0 && s.word(link - 1) == "}" { (out.get(s.mates[link - 1]) ?? Block { keyword: .Other, statement: false, covered: false }).statement } else { false }
+        out.insert(open, Block {
+            keyword: match w { "if" => Keyword.If, "else" => Keyword.Else, "for" => Keyword.For, _ => Keyword.Other }
+            statement: if link > 0 { before } else { starts_statement(s, i, lo) }
+            covered: w == "if" && link == 0 && s.word(s.mates[open] + 1) != "else" && condition_end(s, i + 1, hi) is .Some(_)
+        })
+    }
+    out
+}
+
+/// Whether nothing uses the value of a statement that ends right before token `at`. False if in doubt.
+fn is_unused(s: Source, at: u64, end: u64, no_result: bool, all: Map<u64, Block>) -> bool {
+    let i = at
+    loop {
+        if i == end { return no_result }
+        if s.word(i) != "}" { return s.tokens[i].newline && !(s.tokens[i].kind is .Punct) && s.word(i) != "is" }
+        let open = s.mates[i]
+        if !all.contains(open) { return false }
+        let b = all.get(open) ?? Block { keyword: .Other, statement: false, covered: false }
+        if b.keyword is .For | .Other { return true }
+        if !b.statement { return false }
+        i += 1
+        // On to the end of the last `else`.
+        while s.word(i) == "else" {
+            while s.word(i) != "{" { i = s.skip(i) }
+            i = s.mates[i] + 1
+        }
+    }
+}
+
+/// The token after the call that starts at `from`, or `from` if there's none. Follows `a.b(c).d { .. }?`.
+fn call_end(s: Source, from: u64, hi: u64) -> u64 {
+    if !(s.tokens[from].kind is .Word) || one_of(s.word(from), LEADING) { return from }
+    let i = from + 1
+    let end = from
+    while i < hi {
+        let w = s.word(i)
+        if w == "." && s.tokens[i + 1].kind is .Word { i += 2 } else if (w == "(" || w == "{") && !s.tokens[i].newline {
+            i = s.mates[i] + 1
+            end = i
+        } else if w == "?" && end == i {
+            i += 1
+            end = i
+        } else { break }
+    }
+    if end == i { end } else { from }
+}
+
 /// What a function of this type can answer without doing its work.
 fn plain_values(returns: str) -> Vec<str> {
     if returns == "" || returns == "()" { return [""] }
@@ -217,6 +299,19 @@ fn plan_function(mut p: Edits, s: Source, f: Function) {
         if value == now || (value == "" && f.open + 1 == f.close) { continue }
         p.edits.push(Edit { mutator: .FunctionBody, lo, hi, replacement: if value == "" { "" } else { " $value " } })
     }
+}
+
+fn plan_call(mut p: Edits, s: Source, i: u64, r: Region, no_result: bool, all: Map<u64, Block>) {
+    if !starts_statement(s, i, r.lo) { return }
+    let end = call_end(s, i, r.hi)
+    if end == i || !is_unused(s, end, r.hi, no_result, all) { return }
+    // Alone in its block, emptying the block is the same change.
+    if i == r.lo && end == r.hi { return }
+    if s.word(i - 1) == "{" && s.word(end) == "}" {
+        let b = all.get(i - 1) ?? Block { keyword: .Other, statement: false, covered: false }
+        if b.covered || b.keyword is .For { return }
+    }
+    p.edits.push(Edit { mutator: .CallStatement, lo: s.tokens[i].lo, hi: s.tokens[end - 1].hi, replacement: "" })
 }
 
 fn plan_word(mut p: Edits, s: Source, i: u64, r: Region) {
@@ -287,6 +382,9 @@ pub fn Source.edits(s: Source) -> Vec<Edit> {
     for f in items.functions { plan_function(mut p, s, f) }
     for r in items.regions {
         let i = r.lo
+        let body = s.word(r.lo - 1) == "{" && s.word(r.start) == "fn"
+        let no_result = body && items.functions.any({ f => f.open + 1 == r.lo && (f.returns == "" || f.returns == "()") })
+        let all = blocks(s, r.lo, r.hi)
         // Where the header of the `for` being read ends.
         let header_end: u64 = 0
         while i < r.hi {
@@ -302,7 +400,11 @@ pub fn Source.edits(s: Source) -> Vec<Edit> {
             if w == "for" {
                 header_end = i
                 while header_end < r.hi && !one_of(s.word(header_end), ["{", ")", "]", "}"]) { header_end = s.skip(header_end) }
+                if s.word(header_end) == "{" && s.mates[header_end] > header_end + 1 {
+                    p.edits.push(Edit { mutator: .BlockStatement, lo: s.tokens[header_end].hi, hi: s.tokens[s.mates[header_end]].lo, replacement: "" })
+                }
             }
+            if body { plan_call(mut p, s, i, r, no_result, all) }
             match s.tokens[i].kind {
                 .Word => plan_word(mut p, s, i, r)
                 .Punct => plan_punct(mut p, s, i, r, i < header_end)

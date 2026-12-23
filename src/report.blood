@@ -179,3 +179,32 @@ pub fn Report.text(r: Report, colour: bool) -> str {
     out.push("\n${counted(r.tally("").valid(), "mutant")} scored in ${r.elapsed_ms / 1000}.${r.elapsed_ms / 100 % 10} s${if r.kept > 0 { ", ${r.kept} of them from earlier runs" } else { "" }}\n")
     out
 }
+
+/// For a pull request or the summary of a CI job: a table, then the mutants the tests missed.
+pub fn Report.markdown(r: Report) -> str {
+    let out = "# Mutation score: ${percent(r.tally("").score())}\n\n| File | Score | Killed | Timeout | Survived | No coverage | Errors | Ignored |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+    // `""` stands for all of them.
+    let names: Vec<str> = [""]
+    for f in r.files { names.push(f.path.clone()) }
+    for name in names {
+        let t = r.tally(name)
+        if !name.is_empty() && t.valid() + t.errors + t.ignored == 0 { continue }
+        out.push("| ${if name.is_empty() { "All files" } else { name.replace("|", "\\|") }} | ${percent(t.score())} | ${t.killed} | ${t.timeout} | ${t.survived} | ${t.no_coverage} | ${t.errors} | ${t.ignored} |\n")
+    }
+    for f in r.files {
+        let t = r.tally(f.path)
+        if t.survived + t.no_coverage == 0 { continue }
+        out.push("\n<details>\n<summary>${f.path}: ${counted(t.survived + t.no_coverage, "mutant")} not noticed</summary>\n")
+        for o in r.outcomes {
+            let m = o.mutant
+            if m.file != f.path || !(o.verdict.status is .Survived | .NoCoverage) { continue }
+            let what = if o.verdict.status is .Survived { "survived" } else { "no coverage" }
+            let change = difference(f, m, false)
+            let fence = "```"
+            while change.contains(fence) { fence.push("`") }
+            out.push("\nLine ${m.from.line}, ${m.edit.mutator.name()}, $what:\n\n${fence}diff\n$change$fence\n")
+        }
+        out.push("\n</details>\n")
+    }
+    out
+}

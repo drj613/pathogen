@@ -7,11 +7,14 @@ pub const CONFIG_FILE: str = "pathogen.json"
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true, rename_all: "camelCase")
 pub struct Config {
-    /// What to mutate: files, folders, or lines of a file as in `src/a.blood:10-20`. None means
-    /// all code in the current folder.
+    /// What to mutate: files, folders, patterns such as `src/**/*.blood`, or lines of a file as in
+    /// `src/a.blood:10-20`. A `!` in front leaves something out. None means all code in the
+    /// current folder.
     pub mutate: Vec<str> = []
-    /// Files and folders to leave alone.
+    /// Files, folders and patterns to leave alone.
     pub exclude: Vec<str> = []
+    /// Only mutate lines that changed since this Git commit, branch or tag. `""` means all.
+    pub since: str = ""
     /// Use only these mutators. None means all of them.
     pub mutators: Vec<str> = []
     /// Mutators to leave out.
@@ -23,9 +26,13 @@ pub struct Config {
     /// Seconds one test may take.
     pub timeout: u64 = 10
     pub thresholds: Thresholds = Thresholds {}
-    /// `text`, `json` and `html`.
+    /// Go on after a test fails, to find every test that notices a mutant.
+    pub disable_bail: bool = false
+    /// Stop after running the tests without changes.
+    pub dry_run: bool = false
+    /// `text`, `json`, `html` and `markdown`.
     pub reporters: Vec<str> = ["text"]
-    /// Where the `json` and `html` reports go.
+    /// Where the reports that are files go.
     pub output: str = "pathogen-report"
     /// Keep the results, and next time only test what may have changed.
     pub incremental: bool = false
@@ -71,7 +78,7 @@ pub fn Config.validate(c: Config) fails { Problem } {
     for name in c.mutators { let _ = known(name)? }
     for name in c.exclude_mutators { let _ = known(name)? }
     for r in c.reporters {
-        if !one_of(r, ["text", "json", "html"]) { fail Problem { message: "there is no reporter called `$r`: use text, json or html" } }
+        if !one_of(r, ["text", "json", "html", "markdown"]) { fail Problem { message: "there is no reporter called `$r`: use text, json, html or markdown" } }
     }
     if c.timeout == 0 { fail Problem { message: "`timeout` has to be at least 1 second" } }
     let t = c.thresholds

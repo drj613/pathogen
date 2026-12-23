@@ -1,7 +1,8 @@
 namespace pathogen
 
 /// Stands in for `blood`: the test `t` reaches everything and fails once `+` is gone from a.blood,
-/// and `check` refuses `true` in b.blood. It can't work with a store that says `bad`.
+/// and `check` refuses `true` in b.blood. It can't work with a store that says `bad`,
+/// and adds a line to a good one each time. It writes its arguments to a log if there is one.
 const FAKE: str = r#"#!/bin/sh
 cone=$(cksum < a.blood)
 stop=Complete
@@ -9,7 +10,8 @@ grep -q "a + b" a.blood || stop=Failed
 grep -q "true" b.blood && [ $1 = check ] && echo '{"ok":false}' && exit 1
 grep -q "broken" a.blood && exit 3
 grep -q "bad" .blood/x 2>/dev/null && exit 3
-mkdir -p .blood && echo fine > .blood/x
+mkdir -p .blood && echo fine >> .blood/x
+[ -f "$0.log" ] && echo "$*" >> "$0.log"
 case $1 in
 check) echo '{"ok":true}' ;;
 test) echo "{\"choices\":[{\"name\":\"t\",\"cone\":\"$cone\",\"refusal\":\"\",\"observation\":{\"stop\":\"$stop\",\"detail\":\"\"}}],\"refusals\":[]}" ;;
@@ -58,7 +60,7 @@ test "a comment keeps a mutant from being tested" {
     }
 }
 
-fn plan_error(root: str, c: Config) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+fn plan_error(root: str, c: Config) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     try {
         let _ = plan(root, c)?
         ""
@@ -148,10 +150,83 @@ test "one worker for each core, within reason" {
 }
 
 test "a request to stop wins over other problems" {
-    let q = Queue { next: 0, done: 0, problem: "", finished: false }
+    let q = Queue { next: 0, done: 0, missed: 0, problem: "", finished: false }
     q.stop("first", 9)
     q.stop("second", 9)
     assert q.problem == "first" && q.next == 9
     q.stop(STOPPED, 9)
     assert q.problem == STOPPED
+}
+
+test "patterns choose and leave out files" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c = project(root, CODE)?
+        c.mutate = ["*.blood", "!b.*"]
+        assert [f.path.clone() for f in plan(root, c)?.files] == ["a.blood"]
+        c.mutate = ["!a.blood"]
+        assert [f.path.clone() for f in plan(root, c)?.files] == ["b.blood"]
+        c.mutate = ["{a,b}.blood:1-2"]
+        assert plan(root, c)?.mutants.len() == 4
+        c.mutate = []
+        c.exclude = ["{b,c}.blood"]
+        assert [f.path.clone() for f in plan(root, c)?.files] == ["a.blood"]
+        c.mutate = ["x*"]
+        assert plan_error(root, c)?.contains("x*")
+    }
+}
+
+test "a compiler that isn't there has a name" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let c = project(t.path(), CODE)?
+        c.blood = "no-such-blood"
+        let said = try {
+            let _ = run(t.path(), c, false)?
+            ""
+        } catch {
+            Problem { message } => message.clone()
+            _ => ?
+        }
+        assert said.contains("can't find `no-such-blood`")
+    }
+}
+
+test "the bar shows how far along it is and how long it will take" {
+    assert progress_bar(0, 4, 0, 900) == "[------------------------] 0 of 4, 0 not noticed"
+    assert progress_bar(1, 4, 1, 30_000) == "[######------------------] 1 of 4, 1 not noticed, about 1m 30s left"
+    assert progress_bar(4, 4, 0, 8_000) == "[########################] 4 of 4, 0 not noticed, about 0s left"
+    assert duration(59_999) == "59s" && duration(60_000) == "1m 0s"
+}
+
+test "each mutant is taken out again before the next" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let c = project(t.path(), CODE)?
+        c.workers = 1
+        assert verdicts(run(t.path(), c, false)?) == ["Killed", "Killed", "Survived", "Killed", "CompileError", "CompileError"]
+    }
+}
+
+test "blood gets the tests, the time limit and when to stop" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c = project(root, CODE)?
+        c.mutate = ["a.blood:4"]
+        c.tests = ["one", "two"]
+        c.timeout = 7
+        put(root, "blood.sh.log", "")?
+        let _ = run(root, c, false)?
+        assert std.sys.Fs.read_text("$root/blood.sh.log")? == "test --json --timeout 7 one two\ncheck --json\ntest --json --timeout 7 --fail-fast one two\n"
+        c.disable_bail = true
+        put(root, "blood.sh.log", "")?
+        let _ = run(root, c, false)?
+        assert std.sys.Fs.read_text("$root/blood.sh.log")?.ends_with("\ntest --json --timeout 7 one two\n")
+    }
 }

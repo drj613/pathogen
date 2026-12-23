@@ -6,15 +6,15 @@ fn reasons(text: str) -> Vec<str> fails { LexError, BadDirective } {
 }
 
 test "next-line covers the next line with code" {
-    assert reasons("fn f() -> Odd {\n// pathogen disable next-line: slow\n// note\n\na(true)\na(true)\n}")? == ["slow", "-"]
+    assert reasons("fn f() -> Odd {\n// pathogen disable next-line: slow\n// note\n\nx = a(true)\nx = a(true)\n}")? == ["slow", "-"]
 }
 
 test "disable lasts until restore" {
-    assert reasons("fn f() -> Odd {\na(true)\n// pathogen disable\na(true)\na(true)\n// pathogen restore\na(true)\n}")? == ["-", "", "", "-"]
+    assert reasons("fn f() -> Odd {\nx = a(true)\n// pathogen disable\nx = a(true)\nx = a(true)\n// pathogen restore\nx = a(true)\n}")? == ["-", "", "", "-"]
 }
 
 test "a comment can name mutators" {
-    assert reasons("fn f() -> Odd {\n// pathogen disable BooleanLiteral, unaryoperator: x\na(true, -b, \"c\")\n// pathogen restore UnaryOperator\na(true, -b)\n}")? == ["x", "x", "-", "x", "-"]
+    assert reasons("fn f() -> Odd {\n// pathogen disable BooleanLiteral, unaryoperator: x\nx = a(true, -b, \"c\")\n// pathogen restore UnaryOperator\nx = a(true, -b)\n}")? == ["x", "x", "-", "x", "-"]
 }
 
 fn directive_error(text: str) -> str {

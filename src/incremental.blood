@@ -19,6 +19,8 @@ struct PastRun {
     /// The hash of all code that can be mutated, and of the manifests.
     code: str
     timeout: u64
+    /// Tests went on after one failed.
+    thorough: bool
     tests: Vec<PastTest>
 }
 
@@ -147,13 +149,14 @@ fn PastRun.since(then: PastRun, run: PastRun, now: Baseline) -> Since {
     Since { fresh, same, same_code: then.code == run.code }
 }
 
-fn step(r: PastResult, run: PastRun, since: Since, now: Baseline, timeout: u64) -> Step {
+fn step(r: PastResult, run: PastRun, since: Since, now: Baseline, timeout: u64, thorough: bool) -> Step {
     let killed_by = [n.clone() for n in run.names(r.killed_by) if since.same.contains(n)]
     let covered_by = [n.clone() for n in run.names(r.covered_by) if since.same.contains(n)]
     let status = status_named(r.status)
     match status {
         .Killed => {
-            if killed_by.is_empty() { return .Test }
+            // Someone who wants every test that notices gets just that.
+            if killed_by.is_empty() || (thorough && !(run.thorough && since.fresh.is_empty())) { return .Test }
             let first = run.names(r.killed_by)[0].clone()
             let reason = if killed_by[0] == first { r.reason.clone() } else { "" }
             // A test that changed most likely still reaches this, but it hasn't been asked.
@@ -199,7 +202,7 @@ fn Past.steps(past: Past, mutants: Vec<Mutant>, keys: Vec<str>, run: PastRun, no
         let key = "${m.file}\n${keys[m.id]}"
         if keys[m.id].is_empty() || !known.contains(key) { continue }
         let r = past.results[known.get(key) ?? 0]
-        out.insert(m.id, step(r, past.runs[r.run], since[r.run], now, run.timeout))
+        out.insert(m.id, step(r, past.runs[r.run], since[r.run], now, run.timeout, run.thorough))
     }
     out
 }

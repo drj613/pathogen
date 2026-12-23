@@ -21,23 +21,28 @@ pub struct Report {
     pub elapsed_ms: u64
     /// How many verdicts come from an earlier run.
     pub kept: u64
+    /// How many mutants a dry run left untested. They aren't in `outcomes`.
+    pub untested: u64
 }
 
 /// Finds everything that could be changed. `start` is an absolute path in the project.
-pub fn plan(start: str, config: Config) -> Plan needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+pub fn plan(start: str, config: Config) -> Plan needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
     config.validate()?
     let project = Project.find(start)?
-    let wanted = [target(t, project.start)? for t in config.mutate]
+    let wanted = [target(t, project.start)? for t in config.mutate if !t.starts_with("!")]
     if wanted.is_empty() { wanted.push(Target { path: project.start.clone(), first: 1, last: std.u64.MAX }) }
     let left_out = [join_path(project.start, std.path.normalize(e)) for e in config.exclude]
+    for t in config.mutate { if t.starts_with("!") { left_out.push(join_path(project.start, std.path.normalize(t[1..t.len()].clone()))) } }
+    let changed = if config.since.is_empty() { Map<str, Vec<Lines>>.new() } else { changed_since(project.root, config.since)? }
     let files: Vec<Source> = []
     let mutants: Vec<Mutant> = []
     let used: Set<str> = Set.new()
     for path in project.sources()? {
-        if left_out.any({ e => is_in(path, e) }) { continue }
-        let here = [t.clone() for t in wanted if is_in(path, t.path)]
+        if left_out.any({ e => covers(e, path) }) { continue }
+        let here = [t.clone() for t in wanted if covers(t.path, path)]
         if here.is_empty() { continue }
         for t in here { let _ = used.insert(t.path.clone()) }
+        if !config.since.is_empty() && !changed.contains(path) { continue }
         let found = try {
             let s = Source.parse(path, std.sys.Fs.read_text("${project.root}/$path")?)?
             let all = s.mutants(0)?
@@ -51,16 +56,18 @@ pub fn plan(start: str, config: Config) -> Plan needs { std.sys.Fs } fails { Pro
         }
         for m in found {
             if !config.uses(m.edit.mutator) || !here.any({ t => m.from.line >= t.first && m.from.line <= t.last }) { continue }
+            if !config.since.is_empty() && !m.is_on(changed.get(path) ?? []) { continue }
             let kept = m.clone()
             kept.id = mutants.len()
             mutants.push(kept)
         }
     }
     for t in config.mutate {
+        if t.starts_with("!") { continue }
         let path = target(t, project.start)?.path
         if !used.contains(path) { fail Problem { message: "`$t` names no code that can be mutated" } }
     }
-    if files.is_empty() { fail Problem { message: "there is no code to mutate in $start" } }
+    if files.is_empty() && config.since.is_empty() { fail Problem { message: "there is no code to mutate in $start" } }
     Plan { project, files, mutants }
 }
 
@@ -106,7 +113,7 @@ fn Store.open(p: Plan, config: Config, compiler: str, baseline: Baseline) -> Sto
     let code = ""
     for s in sources { code.push("$s\n${std.sys.Fs.read_text("${p.project.root}/$s") ?? ""}\n") }
     for m in ["package.blood", "workspace.blood", join_path(p.project.start, "package.blood")] { code.push(std.sys.Fs.read_text("${p.project.root}/$m") ?? "") }
-    let run = PastRun { code: short_hash(code), timeout: config.timeout, tests: [PastTest { name: n.clone(), cone: baseline.cones.get(n) ?? "" } for n in baseline.names] }
+    let run = PastRun { code: short_hash(code), timeout: config.timeout, thorough: config.disable_bail, tests: [PastTest { name: n.clone(), cone: baseline.cones.get(n) ?? "" } for n in baseline.names] }
     // Settings may leave out some of a file's mutants. Those have keys as well.
     let present: Map<str, Set<str>> = Map.new()
     let by_place: Map<str, str> = Map.new()
@@ -130,7 +137,7 @@ fn Store.save(s: Store, p: Plan, verdicts: Map<u64, Verdict>) needs { std.sys.Fs
 }
 
 /// Which mutant to test next, and what stopped the run if something did.
-struct Queue { next: u64, done: u64, problem: str, finished: bool }
+struct Queue { next: u64, done: u64, missed: u64, problem: str, finished: bool }
 
 const STOPPED: str = "stopped"
 
@@ -144,6 +151,18 @@ fn Queue.stop(mut q: Queue, why: str, end: u64) {
 /// the disk, as every worker has a copy of the project.
 fn default_workers(width: u64) -> u64 { std.num.clamp(width, 1, 8) }
 
+/// `3m 20s`, `45s`.
+fn duration(ms: u64) -> str { if ms < 60_000 { "${ms / 1000}s" } else { "${ms / 60_000}m ${ms / 1000 % 60}s" } }
+
+const BAR_WIDTH: u64 = 24
+
+fn progress_bar(done: u64, all: u64, missed: u64, elapsed_ms: u64) -> str {
+    let bar = ""
+    for i in 0..BAR_WIDTH { bar.push(if i < done * BAR_WIDTH / all { "#" } else { "-" }) }
+    let left = if done == 0 { "" } else { ", about ${duration(elapsed_ms / done * (all - done))} left" }
+    "[$bar] $done of $all, $missed not noticed$left"
+}
+
 /// Tests every mutant. With `progress`, says on stderr how far along it is.
 ///
 /// The project itself is only read. All changes are made to copies in a temporary folder.
@@ -153,7 +172,10 @@ pub fn run(start: str, config: Config, progress: bool) -> Report
 {
     let began = std.sys.Clock.now()
     let p = plan(start, config)?
-    let tool = Tool { blood: config.blood.clone(), tests: config.tests.clone(), timeout: config.timeout }
+    if p.mutants.is_empty() && !config.since.is_empty() {
+        return Report { files: p.files.clone(), outcomes: [], tests: [], thresholds: config.thresholds, elapsed_ms: 0, kept: 0, untested: 0 }
+    }
+    let tool = Tool { blood: config.blood.clone(), tests: config.tests.clone(), timeout: config.timeout, thorough: config.disable_bail }
     // From here on, Ctrl-C has to leave time to remove the copies. Threads started later inherit this.
     let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer { std.sys.Signals.close(move signals) ?? () }
@@ -178,25 +200,41 @@ pub fn run(start: str, config: Config, progress: bool) -> Report
         if (steps.get(m.id) ?? .Test) is .Keep(v) { verdicts.insert(m.id, v.clone()) } else { todo.push(m.id) }
     }
     let kept = verdicts.len()
+    if config.dry_run {
+        return Report {
+            files: p.files.clone(), outcomes: [], tests: baseline.names.clone(), thresholds: config.thresholds
+            elapsed_ms: (std.sys.Clock.now() - began) / 1_000_000, kept, untested: todo.len()
+        }
+    }
     let wanted = if config.workers > 0 { config.workers } else { default_workers(std.tasks.Tasks.width()) }
     let workers = std.num.clamp(std.num.min(wanted, todo.len()), 1, 64)
     // The copies share what the first run compiled.
     for i in 1..workers { copy_tree(first, temp.join("$i")?, "", true)? }
     if progress { std.sys.Stdio.eprintln("${counted(baseline.names.len(), "test")} passed. ${if kept > 0 { "${counted(kept, "result")} from earlier runs still ${if kept == 1 { "holds" } else { "hold" }}. " } else { "" }}${if todo.is_empty() { "Nothing left to test" } else { "Testing ${counted(todo.len(), "mutant")}, $workers at a time" }}") }
 
-    let queue = std.sync.Mutex.new(Queue { next: 0, done: 0, problem: "", finished: false })
+    let queue = std.sync.Mutex.new(Queue { next: 0, done: 0, missed: 0, problem: "", finished: false })
     let base = temp.path().clone()
     // How often to say how far along it is, 0 for never.
-    let step = if progress { todo.len() / 10 + 1 } else { 0 }
+    let live = progress && std.sys.Stdio.is_tty(2)
+    let step = if progress && !live { todo.len() / 10 + 1 } else { 0 }
     let parts = scope {
         let all = fork {
             let made = std.tasks.run_workers(workers) { w => work(p, todo, steps, tool, baseline, queue, "$base/$w", step) }
             queue.with<Queue, ()> { mut q => q.finished = true }
             made
         }
+        let from = std.sys.Clock.now()
+        let shown = ""
         while !queue.with({ mut q => q.finished }) {
+            if live && !todo.is_empty() {
+                let (done, missed) = queue.with { mut q => (q.done, q.missed) }
+                let bar = progress_bar(done, todo.len(), missed, (std.sys.Clock.now() - from) / 1_000_000)
+                if bar != shown { std.sys.Stdio.write_err_bytes("\r$bar\u{1b}[K") ?? () }
+                shown = bar
+            }
             if (std.sys.Signals.wait(signals, .Some(50_000_000)) ?? .None) is .Some(_) { queue.with<Queue, ()> { mut q => q.stop(STOPPED, todo.len()) } }
         }
+        if live && !shown.is_empty() { std.sys.Stdio.write_err_bytes("\r\u{1b}[K") ?? () }
         std.tasks.Task.join_ok(move all)
     }
     let end = std.sync.Mutex.into_inner(move queue)
@@ -227,6 +265,7 @@ pub fn run(start: str, config: Config, progress: bool) -> Report
         thresholds: config.thresholds
         elapsed_ms: (std.sys.Clock.now() - began) / 1_000_000
         kept
+        untested: 0
     }
 }
 
@@ -247,7 +286,10 @@ fn work(p: Plan, todo: Vec<u64>, steps: Map<u64, Step>, tool: Tool, baseline: Ba
             std.sys.IoError { path, kind } => Result<Verdict, str>.Err { error: "$path: $kind" }
         }
         match answer {
-            .Ok { value } => done.push((id, value.clone()))
+            .Ok { value } => {
+                if value.status is .Survived | .NoCoverage { queue.with<Queue, ()> { mut q => q.missed += 1 } }
+                done.push((id, value.clone()))
+            }
             .Err { error } => {
                 queue.with<Queue, ()> { mut q => q.stop(error, todo.len()) }
                 return done
@@ -277,8 +319,8 @@ fn test_one(p: Plan, tool: Tool, baseline: Baseline, copy: str, m: Mutant, what:
 }
 
 fn try_tests(all: Tool, baseline: Baseline, here: str, what: Step) -> Verdict needs { std.sys.Process } fails { Problem, std.sys.IoError } {
-    let tool = if what is .Ask { tests, .. } { Tool { blood: all.blood.clone(), tests: tests.clone(), timeout: all.timeout } } else { all }
-    let first = try { judge(baseline, tool.test(here, true)?) } catch {
+    let tool = if what is .Ask { tests, .. } { Tool { blood: all.blood.clone(), tests: tests.clone(), timeout: all.timeout, thorough: all.thorough } } else { all }
+    let first = try { judge(baseline, tool.test(here, !tool.thorough)?) } catch {
         std.sys.IoError { kind: .TimedOut, .. } => return Verdict.plain(.Timeout, "`blood test` never ended")
         _ => ?
     }
