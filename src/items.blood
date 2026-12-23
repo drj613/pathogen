@@ -1,0 +1,130 @@
+/// Finds the code in a file that is worth changing: function bodies and the values of constants.
+///
+/// Tests, types, attributes and contracts are left alone. A `requires` or `ensures` clause says
+/// what is right, the way a test does, so it catches mutants and isn't one.
+namespace pathogen
+
+/// A function with a body.
+pub struct Function {
+    pub name: str
+    /// The return type as written, `""` for none.
+    pub returns: str
+    /// Token indices of the body's `{` and `}`.
+    pub open: u64
+    pub close: u64
+}
+
+/// Token indices, `hi` excluded.
+@derive(Copy, Eq, Show)
+pub struct Region { pub lo: u64, pub hi: u64 }
+
+pub struct Items { pub functions: Vec<Function>, pub regions: Vec<Region> }
+
+const ITEM_WORDS: [str; 18] = [
+    "fn", "const", "test", "prop", "struct", "enum", "trait", "impl", "service", "layer", "bundle", "type",
+    "namespace", "pub", "priv", "extern", "linear", "shareable",
+]
+
+fn one_of(word: str, words: [str]) -> bool {
+    for w in words { if word == w { return true } }
+    false
+}
+
+/// The token after the attribute whose `@` is at `at`.
+fn after_attribute(s: Source, at: u64) -> u64 {
+    let i = at + 2
+    while s.word(i) == "." { i += 2 }
+    if s.word(i) == "(" && !s.tokens[i].newline { s.mates[i] + 1 } else { i }
+}
+
+/// From the token after an item's name to its `{`, skipping the braces of `needs { }` and the
+/// like. Gives the token count if the item has no body.
+fn body_of(s: Source, from: u64) -> u64 {
+    let end = s.tokens.len()
+    let i = from
+    while i < end {
+        let w = s.word(i)
+        if w == "{" {
+            if !one_of(s.word(i - 1), ["needs", "fails", "from", "ensures"]) { return i }
+            i = s.skip(i)
+        } else if w == "(" || w == "[" {
+            i = s.skip(i)
+        } else if w == "}" || w == ";" || (s.tokens[i].newline && (one_of(w, ITEM_WORDS) || w == "@")) {
+            return end
+        } else {
+            i += 1
+        }
+    }
+    end
+}
+
+/// The type after a signature's `->`, or `""`.
+fn return_type(s: Source, from: u64, open: u64) -> str {
+    let i = from
+    while i < open && s.word(i) != "->" { i = s.skip(i) }
+    if i >= open { return "" }
+    let start = i + 1
+    i = start
+    while i < open && !one_of(s.word(i), ["needs", "fails", "from", "requires", "ensures", "where"]) {
+        i = s.skip(i)
+    }
+    if i == start { return "" }
+    s.text[s.tokens[start].lo..s.tokens[i - 1].hi].clone()
+}
+
+/// The end of a constant's value: the next item, or the bracket that closes what holds it.
+fn value_end(s: Source, from: u64) -> u64 {
+    let i = from
+    while i < s.tokens.len() {
+        let w = s.word(i)
+        if w == "}" || w == ";" { return i }
+        if i > from && s.tokens[i].newline && (one_of(w, ITEM_WORDS) || w == "@") { return i }
+        i = s.skip(i)
+    }
+    i
+}
+
+/// Everything in the file that can be changed, in order.
+pub fn Items.of(s: Source) -> Items {
+    let functions: Vec<Function> = []
+    let regions: Vec<Region> = []
+    let end = s.tokens.len()
+    let i: u64 = 0
+    while i < end {
+        let w = s.word(i)
+        if w == "@" {
+            i = after_attribute(s, i)
+        } else if w == "test" || w == "prop" || w == "struct" || w == "enum" {
+            let open = body_of(s, i + 1)
+            i = if open < end { s.mates[open] + 1 } else { i + 1 }
+        } else if w == "impl" || w == "trait" || w == "service" || w == "layer" {
+            // What's inside is read like the top level.
+            let open = body_of(s, i + 1)
+            i = if open < end { open + 1 } else { i + 1 }
+        } else if w == "fn" {
+            let name_end = i + 1
+            while s.word(name_end + 1) == "." { name_end += 2 }
+            let open = body_of(s, i + 1)
+            if open < end {
+                functions.push(Function {
+                    name: s.text[s.tokens[i + 1].lo..s.tokens[name_end].hi].clone()
+                    returns: return_type(s, name_end + 1, open)
+                    open
+                    close: s.mates[open]
+                })
+                regions.push(Region { lo: open + 1, hi: s.mates[open] })
+                i = s.mates[open] + 1
+            } else {
+                i += 1
+            }
+        } else if w == "const" {
+            while i < end && s.word(i) != "=" { i = s.skip(i) }
+            let stop = value_end(s, i + 1)
+            if i + 1 < stop { regions.push(Region { lo: i + 1, hi: stop }) }
+            i = std.num.max(stop, i + 1)
+        } else {
+            i += 1
+        }
+    }
+    Items { functions, regions }
+}

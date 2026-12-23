@@ -1,0 +1,114 @@
+/// Mutants: changes with a place, an id, and a reason if one is ignored.
+namespace pathogen
+
+pub struct Mutant {
+    /// Its position in the run's list, from 0.
+    pub id: u64
+    pub file: str
+    pub edit: Edit
+    pub from: Position
+    pub to: Position
+    /// What the source says now.
+    pub original: str
+    /// Why a comment or a setting leaves this one out, if it does.
+    pub ignored: Option<str>
+}
+
+/// The text with one change made.
+pub fn apply(text: str, e: Edit) -> str {
+    "${text[0..e.lo]}${e.replacement}${text[e.hi..text.len()]}"
+}
+
+/// A `// pathogen ...` comment.
+@derive(Eq, Show)
+struct Directive {
+    line: u64
+    kind: DirectiveKind
+    /// None means every mutator.
+    mutators: Vec<Mutator>
+    reason: str
+}
+
+@derive(Copy, Eq, Show)
+enum DirectiveKind { Disable, DisableNextLine, Restore }
+
+/// Reads `// pathogen disable next-line StringLiteral, FunctionBody: why`. The names and the
+/// reason may be left out. `.None` for any other comment.
+fn directive(text: str, line: u64) -> Option<Directive> fails { BadDirective } {
+    let rest = std.text.trim(text[2..text.len()])
+    if !rest.starts_with("pathogen ") { return .None }
+    rest = std.text.trim(rest[9..rest.len()])
+    let reason = ""
+    let colon = rest.find(":") ?? rest.len()
+    if colon < rest.len() {
+        reason = std.text.trim(rest[colon + 1..rest.len()])
+        rest = std.text.trim(rest[0..colon])
+    }
+    let words = [w.clone() for w in rest.replace(",", " ").split(" ") if !w.is_empty()]
+    let first = if words.is_empty() { "" } else { words[0].clone() }
+    let used: u64 = 1
+    let kind = if first == "restore" { DirectiveKind.Restore } else if first == "disable" { DirectiveKind.Disable } else {
+        fail BadDirective { line, message: "`pathogen` comments say `disable`, `disable next-line` or `restore`" }
+    }
+    if kind is .Disable && words.len() > 1 && words[1] == "next-line" {
+        kind = .DisableNextLine
+        used = 2
+    }
+    let mutators: Vec<Mutator> = []
+    for i in used..words.len() {
+        if words[i] == "all" { continue }
+        let .Some(m) = Mutator.named(words[i]) else { fail BadDirective { line, message: "there is no mutator called `${words[i]}`" } }
+        mutators.push(m)
+    }
+    .Some(Directive { line, kind, mutators, reason })
+}
+
+@derive(Eq, Show)
+pub struct BadDirective { pub line: u64, pub message: str }
+
+fn Directive.covers(d: Directive, m: Mutator) -> bool { d.mutators.is_empty() || d.mutators.contains(m) }
+
+/// Why a mutant that starts on `line` is ignored, going by the comments in its file.
+fn why_ignored(directives: Vec<Directive>, line: u64, m: Mutator, last_code_line: |u64| -> u64) -> Option<str> {
+    let why: Option<str> = .None
+    for d in directives {
+        if !d.covers(m) || d.line >= line { continue }
+        match d.kind {
+            .Disable => why = .Some(d.reason.clone())
+            .Restore => why = .None
+            .DisableNextLine => {
+                if last_code_line(d.line) == line { return .Some(d.reason.clone()) }
+            }
+        }
+    }
+    why
+}
+
+/// The first line after `line` that has code on it.
+fn next_code_line(s: Source, line: u64) -> u64 {
+    if line >= s.lines.len() { return 0 }
+    for t in s.tokens { if t.lo >= s.lines[line] { return s.position(t.lo).line } }
+    0
+}
+
+/// Every mutant of one file. Ids start at `first`.
+pub fn Source.mutants(s: Source, first: u64) -> Vec<Mutant> fails { BadDirective } {
+    let directives: Vec<Directive> = []
+    for c in s.comments {
+        if directive(s.text[c.lo..c.hi], s.position(c.lo).line)? is .Some(d) { directives.push(d.clone()) }
+    }
+    let out: Vec<Mutant> = []
+    for e in s.edits() {
+        let from = s.position(e.lo)
+        out.push(Mutant {
+            id: first + out.len()
+            file: s.path.clone()
+            from
+            to: s.position(e.hi)
+            original: s.text[e.lo..e.hi].clone()
+            ignored: why_ignored(directives, from.line, e.mutator, { line => next_code_line(s, line) })
+            edit: e.clone()
+        })
+    }
+    out
+}

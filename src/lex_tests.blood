@@ -1,0 +1,78 @@
+namespace pathogen
+
+fn words(text: str) -> Vec<str> fails { LexError } {
+    let s = Source.parse("t.blood", text)?
+    [s.word(i).to_owned() for i in 0..s.tokens.len()]
+}
+
+test "operators are read greedily" {
+    assert words("a>>=b >= c>>d")? == ["a", ">>=", "b", ">=", "c", ">>", "d"]
+    assert words("x ?? y?.z")? == ["x", "??", "y", "?", ".", "z"]
+    assert words("a..=b..c")? == ["a", "..=", "b", "..", "c"]
+}
+
+test "numbers stop before ranges and tuple fields" {
+    assert words("0..10")? == ["0", "..", "10"]
+    assert words("1.5e-3_f64 0xFFu8 1_000")? == ["1.5e-3_f64", "0xFFu8", "1_000"]
+    assert words("p.0.1")? == ["p", ".", "0", ".", "1"]
+    assert words("1e5 - 2")? == ["1e5", "-", "2"]
+}
+
+test "strings hide the code inside them" {
+    assert words("\"a > b\" c")? == ["\"a > b\"", "c"]
+    assert words("\"\\\"\" c")? == ["\"\\\"\"", "c"]
+    assert words("r#\"a \" b\"# c")? == ["r#\"a \" b\"#", "c"]
+    assert words("b\"x$\" '\\'' '{'")? == ["b\"x$\"", "'\\''", "'{'"]
+}
+
+test "a string in a hole does not end the outer string" {
+    assert words(r#""a ${f("}")} b" c"#)? == [r#""a ${f("}")} b""#, "c"]
+    assert words(r#""$${" c"#)? == [r#""$${""#, "c"]
+}
+
+test "block strings may hold quotes" {
+    let text = "\"\"\"\n  say \"hi\"\n  \"\"\" c"
+    assert words(text)?.len() == 2
+}
+
+test "raw identifiers and hash pins are words" {
+    assert words("r#if @#0a1b x")? == ["r#if", "@#0a1b", "x"]
+}
+
+test "comments are kept apart from tokens" {
+    let s = Source.parse("t.blood", "a // b\n/// c\nd")?
+    assert s.tokens.len() == 2 && s.comments.len() == 2
+    assert s.tokens[1].newline && !s.tokens[0].newline
+    assert s.text[s.comments[0].lo..s.comments[0].hi] == "// b"
+}
+
+test "brackets know their partners" {
+    let s = Source.parse("t.blood", "f(a[1]) { }")?
+    assert s.mates[1] == 6 && s.mates[6] == 1 && s.mates[3] == 5
+    assert s.mates[0] == 0
+}
+
+fn refused(text: str) -> bool {
+    try {
+        let _ = Source.parse("t.blood", text)?
+        false
+    } catch { LexError { .. } => true }
+}
+
+test "broken source is refused" {
+    assert refused("f(a]") && refused("(") && refused(")")
+    assert refused("\"abc") && refused("r\"abc") && refused("'a")
+    assert !refused("f(a)")
+}
+
+test "positions are 1-based and count UTF-16 units" {
+    let s = Source.parse("t.blood", "a\n\"é😀\" b")?
+    assert s.position(0) == Position { line: 1, column: 1 }
+    assert s.position(1) == Position { line: 1, column: 2 }
+    assert s.position(2) == Position { line: 2, column: 1 }
+    assert s.position(s.tokens[2].lo) == Position { line: 2, column: 7 }
+}
+
+test "a shebang and a byte order mark are skipped" {
+    assert words("#!/usr/bin/env blood\na")? == ["a"]
+}

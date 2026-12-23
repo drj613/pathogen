@@ -1,0 +1,319 @@
+/// The changes Pathogen makes. Most follow Stryker's mutators of the same name.
+namespace pathogen
+
+@derive(Copy, Eq, Ord, Show)
+pub enum Mutator {
+    /// `+` and `-`, `*` and `/`, `%` to `*`.
+    ArithmeticOperator
+    /// `+=` and `-=`, and so on.
+    AssignmentOperator
+    /// `[a, b]` to `[]`.
+    ArrayLiteral
+    /// `&` and `|`, `<<` and `>>`, `^` to `&`.
+    BitwiseOperator
+    /// `true` and `false`, and `!x` to `x`.
+    BooleanLiteral
+    /// The condition of an `if` to `true` and to `false`, that of a `while` to `false`.
+    ConditionalExpression
+    /// `==` and `!=`, and each of `<`, `<=`, `>`, `>=` to its neighbour and its opposite.
+    EqualityOperator
+    /// `a ?? b` to `b`.
+    FallbackOperator
+    /// A function's whole body to a plain value of its return type.
+    FunctionBody
+    /// `&&` and `||`.
+    LogicalOperator
+    /// `min` and `max`, `starts_with` and `ends_with`, and other pairs of opposites.
+    MethodCall
+    /// `a..b` and `a..=b` in the header of a `for`.
+    RangeBound
+    /// `"text"` to `""`, and `""` to some text.
+    StringLiteral
+    /// `-x` and `~x` to `x`.
+    UnaryOperator
+}
+
+pub const MUTATORS: [Mutator; 14] = [
+    .ArithmeticOperator, .AssignmentOperator, .ArrayLiteral, .BitwiseOperator, .BooleanLiteral,
+    .ConditionalExpression, .EqualityOperator, .FallbackOperator, .FunctionBody, .LogicalOperator,
+    .MethodCall, .RangeBound, .StringLiteral, .UnaryOperator,
+]
+
+pub fn Mutator.name(m: Mutator) -> str {
+    let shown = "$m"
+    shown["Mutator.".len()..shown.len()].clone()
+}
+
+/// The mutator with this name, upper or lower case.
+pub fn Mutator.named(name: str) -> Option<Mutator> {
+    for m in MUTATORS { if std.text.eq_ignore_ascii_case(m.name(), name) { return .Some(m) } }
+    .None
+}
+
+/// One change: the bytes `lo..hi` of a file become `replacement`.
+@derive(Eq, Show)
+pub struct Edit {
+    pub mutator: Mutator
+    pub lo: u64
+    pub hi: u64
+    pub replacement: str
+}
+
+const FILLER: str = "pathogen was here"
+
+struct Swap { mutator: Mutator, from: str, to: str }
+
+const SWAPS: [Swap; 36] = [
+    Swap { mutator: .ArithmeticOperator, from: "+", to: "-" },
+    Swap { mutator: .ArithmeticOperator, from: "-", to: "+" },
+    Swap { mutator: .ArithmeticOperator, from: "*", to: "/" },
+    Swap { mutator: .ArithmeticOperator, from: "/", to: "*" },
+    Swap { mutator: .ArithmeticOperator, from: "%", to: "*" },
+    Swap { mutator: .AssignmentOperator, from: "+=", to: "-=" },
+    Swap { mutator: .AssignmentOperator, from: "-=", to: "+=" },
+    Swap { mutator: .AssignmentOperator, from: "*=", to: "/=" },
+    Swap { mutator: .AssignmentOperator, from: "/=", to: "*=" },
+    Swap { mutator: .AssignmentOperator, from: "%=", to: "*=" },
+    Swap { mutator: .AssignmentOperator, from: "&=", to: "|=" },
+    Swap { mutator: .AssignmentOperator, from: "|=", to: "&=" },
+    Swap { mutator: .AssignmentOperator, from: "^=", to: "&=" },
+    Swap { mutator: .AssignmentOperator, from: "<<=", to: ">>=" },
+    Swap { mutator: .AssignmentOperator, from: ">>=", to: "<<=" },
+    Swap { mutator: .BitwiseOperator, from: "&", to: "|" },
+    Swap { mutator: .BitwiseOperator, from: "|", to: "&" },
+    Swap { mutator: .BitwiseOperator, from: "^", to: "&" },
+    Swap { mutator: .BitwiseOperator, from: "<<", to: ">>" },
+    Swap { mutator: .BitwiseOperator, from: ">>", to: "<<" },
+    Swap { mutator: .EqualityOperator, from: "==", to: "!=" },
+    Swap { mutator: .EqualityOperator, from: "!=", to: "==" },
+    Swap { mutator: .EqualityOperator, from: "<", to: "<=" },
+    Swap { mutator: .EqualityOperator, from: "<", to: ">=" },
+    Swap { mutator: .EqualityOperator, from: "<=", to: "<" },
+    Swap { mutator: .EqualityOperator, from: "<=", to: ">" },
+    Swap { mutator: .EqualityOperator, from: ">", to: ">=" },
+    Swap { mutator: .EqualityOperator, from: ">", to: "<=" },
+    Swap { mutator: .EqualityOperator, from: ">=", to: ">" },
+    Swap { mutator: .EqualityOperator, from: ">=", to: "<" },
+    Swap { mutator: .LogicalOperator, from: "&&", to: "||" },
+    Swap { mutator: .LogicalOperator, from: "||", to: "&&" },
+    Swap { mutator: .RangeBound, from: "..", to: "..=" },
+    Swap { mutator: .RangeBound, from: "..=", to: ".." },
+    Swap { mutator: .BooleanLiteral, from: "true", to: "false" },
+    Swap { mutator: .BooleanLiteral, from: "false", to: "true" },
+]
+
+const METHODS: [(str, str); 9] = [
+    ("min", "max"), ("starts_with", "ends_with"), ("any", "all"), ("trim_start", "trim_end"),
+    ("find", "rfind"), ("checked_add", "checked_sub"), ("wrapping_add", "wrapping_sub"),
+    ("saturating_add", "saturating_sub"), ("to_upper", "to_lower"),
+]
+
+/// Words that can't end a value, so what follows starts one.
+const LEADING: [str; 24] = [
+    "if", "else", "match", "while", "for", "in", "return", "break", "let", "mut", "move", "fail", "is", "assert",
+    "loop", "try", "catch", "continue", "defer", "errdefer", "scope", "fork", "view", "provide",
+]
+
+/// Whether a value ends at token `i`, so that an operator after it has a left side.
+fn ends_value(s: Source, i: u64) -> bool {
+    match s.tokens[i].kind {
+        .Number | .Text | .Bytes | .Char => true
+        .Word => !one_of(s.word(i), LEADING)
+        .Punct => one_of(s.word(i), [")", "]", "}", "?"])
+    }
+}
+
+/// White space on both sides, as in `a < b` and unlike `Vec<u8>` or `{ |x| .. }`.
+fn is_spaced(s: Source, i: u64) -> bool {
+    i > 0 && i + 1 < s.tokens.len() && s.tokens[i - 1].hi < s.tokens[i].lo && s.tokens[i].hi < s.tokens[i + 1].lo
+}
+
+/// An operator between two values. One at the start of a line continues the line above only if
+/// it's followed by a space.
+fn is_binary(s: Source, i: u64, lo: u64) -> bool {
+    i > lo && ends_value(s, i - 1) && (is_spaced(s, i) || (!s.tokens[i].newline && one_of(s.word(i), ["+", "-", "*", "/", "%"])))
+}
+
+/// Whether a `|` separates patterns, as in `.Left | .Right => ..` and `x is .Left | .Right`.
+fn in_pattern(s: Source, at: u64, lo: u64, hi: u64) -> bool {
+    let i = at
+    while i > lo {
+        i -= 1
+        if s.word(i) == "is" { return true }
+        if one_of(s.word(i), ["(", "[", "{", ",", ";", "=", "=>", "&&", "||", "return"]) { break }
+        if s.tokens[i].newline { break }
+        if s.mates[i] < i { i = s.mates[i] }
+    }
+    i = at
+    while i < hi {
+        if s.word(i) == "=>" { return true }
+        if one_of(s.word(i), [")", "]", "}", ",", ";", "=", "&&", "||", "+", "-", "*", "/", "?"]) { return false }
+        if s.word(i) == "{" && !(s.word(s.mates[i] + 1) == "=>" || s.word(s.mates[i] + 1) == "|") { return false }
+        i = s.skip(i)
+    }
+    false
+}
+
+/// The first token of the left side of the operator at `at`.
+fn left_side(s: Source, at: u64, lo: u64) -> u64 {
+    let i = at
+    while i > lo {
+        let p = i - 1
+        let w = s.word(p)
+        let ends = s.mates[p] == p && s.tokens[p].kind is .Punct && one_of(w, [",", ";", ":", "=", "=>", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "??"])
+        let opens = s.mates[p] > p
+        let leads = s.tokens[p].kind is .Word && one_of(w, LEADING) && !one_of(w, ["is", "view", "try", "match"])
+        if ends || opens || leads { break }
+        // The line starts here, unless it goes on from the one above.
+        if s.tokens[i].newline && i < at && !(s.tokens[i].kind is .Punct && !one_of(s.word(i), ["(", "[", "{", "!"])) { break }
+        i = s.mates[p]
+    }
+    i
+}
+
+/// Where the condition that starts at `from` ends, or `.None` if it isn't one that can be replaced.
+fn condition_end(s: Source, from: u64, hi: u64) -> Option<u64> {
+    let i = from
+    while i < hi {
+        let w = s.word(i)
+        if w == "is" {
+            // The body may use the names a pattern binds, so the condition has to stay.
+            let p = i + 1
+            while s.tokens[p].kind is .Word || s.word(p) == "." { p += 1 }
+            if s.word(p) == "(" || s.word(p) == "|" { return .None }
+            if s.word(p) == "{" && s.word(s.mates[p] + 1) == "{" { return .None }
+        }
+        if w == "{" || w == "=>" || w == ")" || w == "]" || w == "}" { break }
+        i = s.skip(i)
+    }
+    if i == from { .None } else { .Some(i) }
+}
+
+/// What a function of this type can answer without doing its work.
+fn plain_values(returns: str) -> Vec<str> {
+    if returns == "" || returns == "()" { return [""] }
+    if returns == "bool" { return ["true", "false"] }
+    if returns == "str" { return ["\"\"", "\"$FILLER\""] }
+    if one_of(returns, ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64"]) { return ["0", "1"] }
+    if returns == "f32" || returns == "f64" { return ["0.0", "1.0"] }
+    for prefix in ["Option<", "std.Option<"] { if returns.starts_with(prefix) { return [".None"] } }
+    for prefix in ["Vec<", "std.Vec<"] { if returns.starts_with(prefix) { return ["[]"] } }
+    for name in ["Map", "std.Map", "Set", "std.Set"] { if returns.starts_with("$name<") { return ["$name.new()"] } }
+    []
+}
+
+struct Plan { edits: Vec<Edit> }
+
+fn Plan.token(mut p: Plan, s: Source, mutator: Mutator, i: u64, to: str) {
+    p.edits.push(Edit { mutator, lo: s.tokens[i].lo, hi: s.tokens[i].hi, replacement: to.clone() })
+}
+
+fn plan_function(mut p: Plan, s: Source, f: Function) {
+    if f.name == "main" { return }
+    let lo = s.tokens[f.open].hi
+    let hi = s.tokens[f.close].lo
+    let now = s.text[lo..hi].trim()
+    for value in plain_values(f.returns) {
+        if value == now || (value == "" && f.open + 1 == f.close) { continue }
+        p.edits.push(Edit { mutator: .FunctionBody, lo, hi, replacement: if value == "" { "" } else { " $value " } })
+    }
+}
+
+fn plan_word(mut p: Plan, s: Source, i: u64, r: Region) {
+    let w = s.word(i)
+    let called = i > r.lo && s.word(i - 1) == "." && s.word(i + 1) == "("
+    for (a, b) in METHODS {
+        if called && w == a { p.token(s, .MethodCall, i, b) }
+        if called && w == b { p.token(s, .MethodCall, i, a) }
+    }
+    let member = i > r.lo && s.word(i - 1) == "."
+    if member || s.word(i + 1) == ":" { return }
+    if w == "if" || w == "while" {
+        if condition_end(s, i + 1, r.hi) is .Some(end) {
+            let plain = end == i + 2 && (s.word(i + 1) == "true" || s.word(i + 1) == "false")
+            if plain { return }
+            let lo = s.tokens[i + 1].lo
+            let hi = s.tokens[end - 1].hi
+            if w == "if" { p.edits.push(Edit { mutator: .ConditionalExpression, lo, hi, replacement: "true" }) }
+            p.edits.push(Edit { mutator: .ConditionalExpression, lo, hi, replacement: "false" })
+        }
+    }
+    if w == "true" || w == "false" { p.token(s, .BooleanLiteral, i, if w == "true" { "false" } else { "true" }) }
+}
+
+fn plan_punct(mut p: Plan, s: Source, i: u64, r: Region, in_for: bool) {
+    let w = s.word(i)
+    let next = if i + 1 < r.hi { s.tokens[i + 1].lo } else { s.tokens[i].hi }
+    if w == "??" {
+        p.edits.push(Edit { mutator: .FallbackOperator, lo: s.tokens[left_side(s, i, r.lo)].lo, hi: next, replacement: "" })
+        return
+    }
+    let binary = is_binary(s, i, r.lo)
+    if !binary && (w == "!" || w == "-" || w == "~") {
+        let mutator = if w == "!" { Mutator.BooleanLiteral } else { Mutator.UnaryOperator }
+        p.edits.push(Edit { mutator, lo: s.tokens[i].lo, hi: next, replacement: "" })
+        return
+    }
+    if w == "[" && s.mates[i] > i + 1 && !(i > r.lo && ends_value(s, i - 1) && !s.tokens[i].newline) {
+        let close = s.mates[i]
+        let typed = i >= r.lo + 3 && s.word(i - 1) == ":" && one_of(s.word(i - 3), ["let", "mut"])
+        let made = false
+        let k = i + 1
+        while k < close {
+            if s.word(k) == "for" { made = true }
+            k = s.skip(k)
+        }
+        if !typed && !made && i > r.lo && !one_of(s.word(i - 1), ["->", "<", "view", "mut"]) {
+            p.edits.push(Edit { mutator: .ArrayLiteral, lo: s.tokens[i].lo, hi: s.tokens[close].hi, replacement: "[]" })
+        }
+        return
+    }
+    for swap in SWAPS {
+        if swap.from != w { continue }
+        let fits = match swap.mutator {
+            .AssignmentOperator => true
+            .RangeBound => in_for
+            .BitwiseOperator => binary && !(w == "|" && in_pattern(s, i, r.lo, r.hi))
+            _ => binary
+        }
+        if fits { p.token(s, swap.mutator, i, swap.to) }
+    }
+}
+
+/// Every change Pathogen would make to this file, in source order.
+pub fn Source.edits(s: Source) -> Vec<Edit> {
+    let items = Items.of(s)
+    let p = Plan { edits: [] }
+    for f in items.functions { plan_function(mut p, s, f) }
+    for r in items.regions {
+        let i = r.lo
+        // Where the header of the `for` being read ends.
+        let header_end: u64 = 0
+        while i < r.hi {
+            let w = s.word(i)
+            if w == "@" {
+                i = after_attribute(s, i)
+                continue
+            }
+            if w == "quote" && s.word(i + 1) == "{" {
+                i = s.mates[i + 1] + 1
+                continue
+            }
+            if w == "for" {
+                header_end = i
+                while header_end < r.hi && !one_of(s.word(header_end), ["{", ")", "]", "}"]) { header_end = s.skip(header_end) }
+            }
+            match s.tokens[i].kind {
+                .Word => plan_word(mut p, s, i, r)
+                .Punct => plan_punct(mut p, s, i, r, i < header_end)
+                .Text => p.token(s, .StringLiteral, i, if is_empty_text(w) { "\"$FILLER\"" } else { "\"\"" })
+                .Number | .Bytes | .Char => {}
+            }
+            i += 1
+        }
+    }
+    p.edits.sort_by { a, b => if a.lo != b.lo { a.lo.cmp(b.lo) } else { a.hi.cmp(b.hi) } }
+    p.edits
+}
+
+fn is_empty_text(w: str) -> bool { w == "\"\"" || w == "r\"\"" }

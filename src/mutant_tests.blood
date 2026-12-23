@@ -1,0 +1,38 @@
+namespace pathogen
+
+/// The reason each mutant is ignored for, `-` for none.
+fn reasons(text: str) -> Vec<str> fails { LexError, BadDirective } {
+    [m.ignored.clone() ?? "-" for m in Source.parse("t.blood", text)?.mutants(0)?]
+}
+
+test "next-line covers the next line with code" {
+    assert reasons("fn f() -> Odd {\n// pathogen disable next-line: slow\n// note\n\na(true)\na(true)\n}")? == ["slow", "-"]
+}
+
+test "disable lasts until restore" {
+    assert reasons("fn f() -> Odd {\na(true)\n// pathogen disable\na(true)\na(true)\n// pathogen restore\na(true)\n}")? == ["-", "", "", "-"]
+}
+
+test "a comment can name mutators" {
+    assert reasons("fn f() -> Odd {\n// pathogen disable BooleanLiteral, unaryoperator: x\na(true, -b, \"c\")\n// pathogen restore UnaryOperator\na(true, -b)\n}")? == ["x", "x", "-", "x", "-"]
+}
+
+fn directive_error(text: str) -> str {
+    try {
+        let _ = directive(text, 3)?
+        ""
+    } catch { BadDirective { message, .. } => message.clone() }
+}
+
+test "a mistake in a comment is an error, and other comments are not" {
+    assert directive_error("// pathogen disable Nope").contains("Nope")
+    assert directive_error("// pathogen dissable").contains("disable next-line")
+    assert directive_error("// pathogens are small") == ""
+    assert directive("// a pathogen disable", 1)? is .None
+}
+
+test "a mutant knows where it is" {
+    let m = Source.parse("t.blood", "fn f() -> Odd {\n  a == b\n}")?.mutants(7)?
+    assert m.len() == 1 && m[0].id == 7 && m[0].original == "==" && m[0].file == "t.blood"
+    assert m[0].from == Position { line: 2, column: 5 } && m[0].to == Position { line: 2, column: 7 }
+}

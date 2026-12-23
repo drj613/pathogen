@@ -1,0 +1,264 @@
+/// Splits Blood source into tokens and pairs up its brackets.
+///
+/// The compiler's own parser can't be used as a package, so this follows the same lexical rules.
+/// It only needs to be right about code that already compiles.
+namespace pathogen
+
+@derive(Copy, Eq, Show)
+pub enum TokenKind { Word, Number, Text, Bytes, Char, Punct }
+
+@derive(Copy)
+pub struct Token {
+    pub kind: TokenKind
+    /// Byte offsets into the source, `hi` excluded.
+    pub lo: u64
+    pub hi: u64
+    /// A line break comes before this token.
+    pub newline: bool
+}
+
+/// A `//` comment. `///` docs are comments here too.
+@derive(Copy)
+pub struct Comment { pub lo: u64, pub hi: u64 }
+
+/// One file, ready to scan.
+pub struct Source {
+    pub path: str
+    pub text: str
+    pub tokens: Vec<Token>
+    pub comments: Vec<Comment>
+    /// For each bracket token, the index of its partner. Its own index for every other token.
+    pub mates: Vec<u64>
+    /// The byte offset at which each line starts.
+    pub lines: Vec<u64>
+}
+
+/// The source isn't Blood that Pathogen can read.
+@derive(Eq, Show)
+pub struct LexError { pub at: u64, pub message: str }
+
+/// Longest first, so that the first match is the right one.
+const PUNCTS: [str; 37] = [
+    "<<=", ">>=", "..=", "...",
+    "==", "=>", "->", "<=", "<<", ">=", ">>", "&&", "||", "!=", "??", "..", "::",
+    "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
+    "=", "-", "<", ">", "&", "|", "!", "?", "+", "*", "/", "%",
+]
+
+fn is_word_start(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 128
+}
+
+fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+fn is_word_byte(c: u8) -> bool { is_word_start(c) || is_digit(c) }
+
+fn word_end(s: [u8], from: u64) -> u64 {
+    let i = from
+    while i < s.len() && is_word_byte(s[i]) { i += 1 }
+    i
+}
+
+fn line_end(s: [u8], from: u64) -> u64 {
+    let i = from
+    while i < s.len() && s[i] != '\n' && s[i] != '\r' { i += 1 }
+    i
+}
+
+/// The end of a number. `1..n` is a number and a range, and `pair.0.1` is two tuple fields.
+fn number_end(s: [u8], from: u64) -> u64 {
+    let n = s.len()
+    if s[from] == '0' && from + 1 < n && (s[from + 1] | 32 == 'x' || s[from + 1] | 32 == 'b' || s[from + 1] | 32 == 'o') {
+        return word_end(s, from + 2)
+    }
+    let field = from > 0 && s[from - 1] == '.' && !(from > 1 && s[from - 2] == '.')
+    let i = from
+    while i < n && (is_digit(s[i]) || s[i] == '_') { i += 1 }
+    if !field && i + 1 < n && s[i] == '.' && is_digit(s[i + 1]) {
+        i += 1
+        while i < n && (is_digit(s[i]) || s[i] == '_') { i += 1 }
+    }
+    if i + 2 < n && s[i] | 32 == 'e' && (s[i + 1] == '+' || s[i + 1] == '-') && is_digit(s[i + 2]) { i += 2 }
+    word_end(s, i)
+}
+
+/// The end of a raw string whose `r` is at `from`, or `from` if none starts there.
+fn raw_end(s: [u8], from: u64) -> u64 fails { LexError } {
+    let quote = from + 1
+    while quote < s.len() && s[quote] == '#' { quote += 1 }
+    if quote >= s.len() || s[quote] != '"' { return from }
+    let hashes = quote - from - 1
+    let i = quote + 1
+    while i < s.len() {
+        if s[i] == '"' {
+            let k: u64 = 0
+            while k < hashes && i + 1 + k < s.len() && s[i + 1 + k] == '#' { k += 1 }
+            if k == hashes { return i + 1 + hashes }
+        }
+        i += 1
+    }
+    fail LexError { at: from, message: "unterminated raw string" }
+}
+
+/// The end of a `"..."` or `"""..."""` string. Code in its `${}` holes can hold strings of its own.
+fn text_end(s: [u8], from: u64, holes: bool) -> u64 fails { LexError } {
+    let n = s.len()
+    let block = from + 2 < n && s[from + 1] == '"' && s[from + 2] == '"'
+    let i = from + if block { 3 } else { 1 }
+    while i < n {
+        let c = s[i]
+        if c == '\\' {
+            i += 2
+        } else if c == '"' {
+            if !block { return i + 1 }
+            if i + 2 < n && s[i + 1] == '"' && s[i + 2] == '"' { return i + 3 }
+            i += 1
+        } else if holes && c == '$' && i + 1 < n && s[i + 1] == '$' {
+            i += 2
+        } else if holes && c == '$' && i + 1 < n && s[i + 1] == '{' {
+            i = hole_end(s, i + 2)?
+        } else {
+            i += 1
+        }
+    }
+    fail LexError { at: from, message: "unterminated string" }
+}
+
+/// The byte after the `}` that closes a hole, given the byte after its `{`.
+fn hole_end(s: [u8], from: u64) -> u64 fails { LexError } {
+    let depth: u64 = 1
+    let i = from
+    while i < s.len() {
+        let c = s[i]
+        if c == '{' {
+            depth += 1
+            i += 1
+        } else if c == '}' {
+            depth -= 1
+            i += 1
+            if depth == 0 { return i }
+        } else if c == '"' {
+            i = text_end(s, i, true)?
+        } else if c == '\'' {
+            i = char_end(s, i)?
+        } else if c == 'r' && !is_word_byte(s[i - 1]) {
+            let end = raw_end(s, i)?
+            i = if end > i { end } else { i + 1 }
+        } else {
+            i += 1
+        }
+    }
+    fail LexError { at: from, message: "unterminated `$${`" }
+}
+
+fn char_end(s: [u8], from: u64) -> u64 fails { LexError } {
+    let i = from + 1
+    while i < s.len() && s[i] != '\'' {
+        if s[i] == '\n' { break }
+        i += if s[i] == '\\' { 2 } else { 1 }
+    }
+    if i >= s.len() || s[i] != '\'' { fail LexError { at: from, message: "unterminated character" } }
+    i + 1
+}
+
+fn punct_end(s: [u8], from: u64) -> u64 {
+    for p in PUNCTS {
+        let b: [u8] = p
+        if from + b.len() <= s.len() && std.bytes.eq(s[from..from + b.len()], b) { return from + b.len() }
+    }
+    from + 1
+}
+
+fn next_token(s: [u8], at: u64) -> (TokenKind, u64) fails { LexError } {
+    let c = s[at]
+    if is_digit(c) { return (TokenKind.Number, number_end(s, at)) }
+    if c == '"' { return (TokenKind.Text, text_end(s, at, true)?) }
+    if c == '\'' { return (TokenKind.Char, char_end(s, at)?) }
+    let next: u8 = if at + 1 < s.len() { s[at + 1] } else { 0 }
+    if c == 'r' && (next == '"' || next == '#') {
+        let end = raw_end(s, at)?
+        if end > at { return (TokenKind.Text, end) }
+        return (TokenKind.Word, word_end(s, at + 2))
+    }
+    if (c == 'b' || c == 'c') && next == '"' { return (TokenKind.Bytes, text_end(s, at + 1, false)?) }
+    if is_word_start(c) { return (TokenKind.Word, word_end(s, at)) }
+    if c == '@' && next == '#' { return (TokenKind.Word, word_end(s, at + 2)) }
+    (TokenKind.Punct, punct_end(s, at))
+}
+
+fn closes(open: u8, close: u8) -> bool {
+    (open == '(' && close == ')') || (open == '[' && close == ']') || (open == '{' && close == '}')
+}
+
+/// Reads a whole file.
+pub fn Source.parse(path: str, text: str) -> Source fails { LexError } {
+    let s: [u8] = text
+    let tokens: Vec<Token> = []
+    let comments: Vec<Comment> = []
+    let mates: Vec<u64> = []
+    let lines: Vec<u64> = [0]
+    for i in 0..s.len() { if s[i] == '\n' { lines.push(i + 1) } }
+    let open: Vec<u64> = []
+    let at: u64 = if s.len() >= 3 && s[0] == 0xEF && s[1] == 0xBB && s[2] == 0xBF { 3 } else { 0 }
+    if at + 1 < s.len() && s[at] == '#' && s[at + 1] == '!' { at = line_end(s, at) }
+    let newline = false
+    while at < s.len() {
+        let c = s[at]
+        if c == '\n' || c == '\r' {
+            newline = true
+            at += 1
+        } else if c == ' ' || (c >= 9 && c <= 12) {
+            at += 1
+        } else if c == '/' && at + 1 < s.len() && s[at + 1] == '/' {
+            let end = line_end(s, at)
+            comments.push(Comment { lo: at, hi: end })
+            at = end
+        } else {
+            let (kind, hi) = next_token(s, at)?
+            let index = tokens.len()
+            tokens.push(Token { kind, lo: at, hi, newline })
+            mates.push(index)
+            if kind is .Punct && (c == '(' || c == '[' || c == '{') { open.push(index) }
+            if kind is .Punct && (c == ')' || c == ']' || c == '}') {
+                let from = open.pop() ?? index
+                if from == index || !closes(s[tokens[from].lo], c) { fail LexError { at, message: "unbalanced bracket" } }
+                mates[from] = index
+                mates[index] = from
+            }
+            newline = false
+            at = hi
+        }
+    }
+    if open.len() > 0 { fail LexError { at: tokens[open[open.len() - 1]].lo, message: "unbalanced bracket" } }
+    Source { path: path.clone(), text: text.clone(), tokens, comments, mates, lines }
+}
+
+/// The text of token `i`, or `""` past the end.
+pub fn Source.word(s: Source, i: u64) -> view str from { s } {
+    if i >= s.tokens.len() { return s.text[0..0] }
+    s.text[s.tokens[i].lo..s.tokens[i].hi]
+}
+
+/// The token after `i`, or after its partner if `i` opens a bracket. Always moves forward.
+fn Source.skip(s: Source, i: u64) -> u64 { std.num.max(s.mates[i], i) + 1 }
+
+/// The 1-based line and column of a byte offset. Columns count UTF-16 units, as editors and the
+/// mutation testing report format do.
+pub fn Source.position(s: Source, at: u64) -> Position {
+    let lo: u64 = 0
+    let hi = s.lines.len()
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2
+        if s.lines[mid] <= at { lo = mid } else { hi = mid }
+    }
+    let bytes: [u8] = s.text
+    let column: u64 = 1
+    for i in s.lines[lo]..at {
+        let b = bytes[i]
+        if b >= 0xF0 { column += 2 } else if b < 0x80 || b >= 0xC0 { column += 1 }
+    }
+    Position { line: lo + 1, column }
+}
+
+@derive(Copy, Eq, Ord, Show, std.Json)
+pub struct Position { pub line: u64, pub column: u64 }

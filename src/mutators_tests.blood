@@ -1,0 +1,125 @@
+namespace pathogen
+
+/// Every change to `text`, written as the line it leaves behind.
+fn after(text: str, only: Mutator) -> Vec<str> fails { LexError } {
+    let s = Source.parse("t.blood", text)?
+    [apply(text, e) for e in s.edits() if e.mutator == only]
+}
+
+/// The same for the body of a function, which `...` stands for.
+fn body(text: str, only: Mutator) -> Vec<str> fails { LexError } {
+    let head = "fn f(a: u64) -> Odd {\n"
+    [t[head.len()..t.len() - 2].clone() for t in after("$head$text\n}", only)?]
+}
+
+test "arithmetic" {
+    assert body("a + b * c", .ArithmeticOperator)? == ["a - b * c", "a + b / c"]
+    assert body("a % 2 - f(x)", .ArithmeticOperator)? == ["a * 2 - f(x)", "a % 2 + f(x)"]
+    assert body("xs[i]-1", .ArithmeticOperator)? == ["xs[i]+1"]
+}
+
+test "a minus sign is not a subtraction" {
+    assert body("f(-a)", .ArithmeticOperator)?.is_empty()
+    assert body("f(-a)", .UnaryOperator)? == ["f(a)"]
+    assert body("return -1", .UnaryOperator)? == ["return 1"]
+    assert body("a\n-1", .ArithmeticOperator)?.is_empty()
+}
+
+test "comparisons go to the boundary and to the opposite" {
+    assert body("a < b", .EqualityOperator)? == ["a <= b", "a >= b"]
+    assert body("a >= b", .EqualityOperator)? == ["a > b", "a < b"]
+    assert body("a == b", .EqualityOperator)? == ["a != b"]
+}
+
+test "type arguments are not comparisons" {
+    assert body("let x: Vec<Vec<u8>> = g<u8>(a)", .EqualityOperator)?.is_empty()
+    assert body("let x: Vec<Vec<u8>> = g<u8>(a)", .BitwiseOperator)?.is_empty()
+}
+
+test "logical and fallback" {
+    assert body("a && b || c", .LogicalOperator)? == ["a || b || c", "a && b && c"]
+    assert body("let x = m.get(k) ?? 0", .FallbackOperator)? == ["let x = 0"]
+    assert body("a\nreturn b.c ?? d", .FallbackOperator)? == ["a\nreturn d"]
+    assert body("f(1, g(x)[0] ?? 2)", .FallbackOperator)? == ["f(1, 2)"]
+    assert body("if a { b }\nc ?? d", .FallbackOperator)? == ["if a { b }\nd"]
+    assert body("a\n    .b() ?? d", .FallbackOperator)? == ["d"]
+}
+
+test "conditions" {
+    assert body("if a > b { c }", .ConditionalExpression)? == ["if true { c }", "if false { c }"]
+    assert body("while a > b { c }", .ConditionalExpression)? == ["while false { c }"]
+    assert body("match a { b if c => d }", .ConditionalExpression)? == ["match a { b if true => d }", "match a { b if false => d }"]
+    assert body("[x for x in xs if x > 1]", .ConditionalExpression)? == ["[x for x in xs if true]", "[x for x in xs if false]"]
+    assert body("if (xs.any { x => x }) { c }", .ConditionalExpression)? == ["if true { c }", "if false { c }"]
+}
+
+test "a condition that binds names stays" {
+    assert body("if a is .Some(x) { x }", .ConditionalExpression)?.is_empty()
+    assert body("if a is .Some { value } { value }", .ConditionalExpression)?.is_empty()
+    assert body("if a is .None { x }", .ConditionalExpression)? == ["if true { x }", "if false { x }"]
+}
+
+test "booleans" {
+    assert body("f(true, !a)", .BooleanLiteral)? == ["f(false, !a)", "f(true, a)"]
+    assert body("if true { c }", .ConditionalExpression)?.is_empty()
+}
+
+test "assignment and bits" {
+    assert body("a += 1", .AssignmentOperator)? == ["a -= 1"]
+    assert body("a <<= 1", .AssignmentOperator)? == ["a >>= 1"]
+    assert body("a & b ^ c >> 2", .BitwiseOperator)? == ["a | b ^ c >> 2", "a & b & c >> 2", "a & b ^ c << 2"]
+    assert body("a | b", .BitwiseOperator)? == ["a & b"]
+}
+
+test "bars in patterns and closures are not bitwise" {
+    assert body("match a { .B | .C => d }", .BitwiseOperator)?.is_empty()
+    assert body("match a { .B { x } | .C { x } => x }", .BitwiseOperator)?.is_empty()
+    assert body("a is .B | .C", .BitwiseOperator)?.is_empty()
+    assert body("f(|x| x)", .BitwiseOperator)?.is_empty()
+    assert body("match a | b { .C => d }", .BitwiseOperator)? == ["match a & b { .C => d }"]
+}
+
+test "ranges change only in a for" {
+    assert body("for i in 0..n { s[0..i] }", .RangeBound)? == ["for i in 0..=n { s[0..i] }"]
+}
+
+test "a range in a comprehension changes too" {
+    assert body("[f(i) for i in 0..n]", .RangeBound)? == ["[f(i) for i in 0..=n]"]
+}
+
+test "strings and arrays" {
+    assert body("f(\"a\", \"\")", .StringLiteral)? == ["f(\"\", \"\")", "f(\"a\", \"pathogen was here\")"]
+    assert body("let x: [u8; 2] = [1, 2]", .ArrayLiteral)? == ["let x: [u8; 2] = []"]
+    assert body("xs[1] + [y for y in ys][0]", .ArrayLiteral)?.is_empty()
+}
+
+test "methods with an opposite" {
+    assert body("a.min(b).starts_with(c)", .MethodCall)? == ["a.max(b).starts_with(c)", "a.min(b).ends_with(c)"]
+    assert body("min(a, b.min)", .MethodCall)?.is_empty()
+}
+
+test "a body becomes a plain value of its type" {
+    assert after("fn f() -> bool { g() }", .FunctionBody)? == ["fn f() -> bool { true }", "fn f() -> bool { false }"]
+    assert after("fn f() -> bool { true }", .FunctionBody)? == ["fn f() -> bool { false }"]
+    assert after("fn f() needs { A } { g() }", .FunctionBody)? == ["fn f() needs { A } {}"]
+    assert after("fn f(a: |A| -> B) -> Vec<u8> fails { E } { g() }", .FunctionBody)? == ["fn f(a: |A| -> B) -> Vec<u8> fails { E } { [] }"]
+    assert after("fn f() {}\nfn main() -> u8 { 0 }\nfn g() -> Odd { h() }", .FunctionBody)?.is_empty()
+}
+
+test "tests, types, attributes and contracts are left alone" {
+    let text = "@a.b(c: true)\nstruct S { x: bool = true }\nenum E { @c(d: true) A }\ntest \"t\" { assert a > b }\n@x fn f(a: u64) -> Odd requires a > 0 && b ensures { r => r > 1 } { c }"
+    assert Source.parse("t.blood", text)?.edits().is_empty()
+}
+
+test "constants and methods inside a trait, impl or layer are changed" {
+    assert after("const A: bool = true\nconst B: u64 = 1 + 2\nstruct S { x: bool = true }", .BooleanLiteral)?.len() == 1
+    assert after("impl T for S {\n fn f() -> Odd { a > b }\n fn g() -> Odd { true }\n}", .BooleanLiteral)?.len() == 1
+    assert after("layer L: S needs { A } {\n fn f() -> Odd { true }\n}", .BooleanLiteral)?.len() == 1
+    assert after("service S {\n fn a(x: u64) -> bool;\n fn b() -> bool { true }\n}", .FunctionBody)? == ["service S {\n fn a(x: u64) -> bool;\n fn b() -> bool { false }\n}"]
+}
+
+test "mutators can be named in any case" {
+    assert Mutator.StringLiteral.name() == "StringLiteral"
+    assert Mutator.named("stringliteral") is .Some(.StringLiteral)
+    assert Mutator.named("nope") is .None
+}
