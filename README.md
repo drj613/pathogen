@@ -7,6 +7,8 @@ Pathogen puts small bugs into your code, one at a time, and runs your tests agai
 The idea and most of the names come from [Stryker](https://stryker-mutator.io/).
 
 > Early days: Pathogen 0.1.0 was built for and tested with Blood 0.0.21 on Linux. Blood itself still changes often.
+>
+> This page describes `main`. Not in v0.1.0 yet: incremental runs.
 
 ## Install
 
@@ -29,6 +31,7 @@ pathogen                         # everything in the current folder
 pathogen src/price.blood         # one file
 pathogen src/price.blood:10-40   # some of its lines
 pathogen --list                  # show the mutants without testing them
+pathogen -i                      # only test what changed since the last `pathogen -i`
 pathogen -r text -r html         # also write pathogen-report/mutation.html
 ```
 
@@ -61,6 +64,30 @@ So no test buys for exactly 10,000 cents. Adding `assert discounted(10_000) == 9
 | Ignored | Left out by a comment | not counted |
 
 The score is the share of counted mutants that were killed or timed out. You don't need 100: some mutants behave just like the original, and no test can tell them apart.
+
+### Only test what changed
+
+`pathogen -i` keeps its results in `pathogen-report/incremental.json`. The next `pathogen -i` reuses every result that still holds:
+
+- A killed mutant stays killed while its code and one of the tests that failed are the same.
+- For a mutant that survived or wasn't covered, only new and changed tests run.
+- Everything else is tested again.
+
+"The same" is exact: Blood gives each test a hash of all the code it can reach. Results from an interrupted run are kept too, so you can stop with Ctrl-C and go on later.
+
+Pathogen can't see changes outside the code, such as a file a test reads. Use `--force` with `-i` to test everything again and keep the new results.
+
+It also keeps a copy of Blood's own cache in `.blood/pathogen`, which makes the next start quicker. In CI, keep both between runs:
+
+```yaml
+- uses: actions/cache@v4
+  with:
+    path: |
+      pathogen-report/incremental.json
+      .blood/pathogen
+    key: pathogen-${{ github.run_id }}
+    restore-keys: pathogen-
+```
 
 ### In CI
 
@@ -116,6 +143,9 @@ Everything in `pathogen.json` is optional. These are the defaults:
     "thresholds": { "high": 80, "low": 60, "break": 0 },
     "reporters": ["text"],
     "output": "pathogen-report",
+    "incremental": false,
+    "incrementalFile": "",
+    "force": false,
     "blood": "blood"
 }
 ```
@@ -126,6 +156,7 @@ Everything in `pathogen.json` is optional. These are the defaults:
 - `timeout` is in seconds, for one test.
 - `high` and `low` only choose colours. `break` is the score below which the run fails.
 - `reporters` can be `text`, `json` and `html`. The JSON is Stryker's [report format](https://github.com/stryker-mutator/mutation-testing-elements), so tools made for that can read it.
+- `incrementalFile` is where `incremental` keeps its results. Empty means `incremental.json` in `output`.
 
 `pathogen --help` lists the same settings as options. An option replaces the setting, except that `--exclude` and `--exclude-mutator` add to it.
 
@@ -146,7 +177,7 @@ for o in report.outcomes {
 
 ## How it works
 
-1. Pathogen copies your project to a temporary folder, one copy for each worker. Your own files are only read.
+1. Pathogen copies your project to a temporary folder, one copy for each worker. Your own files are only read; Pathogen writes only its reports and, with `-i`, `.blood/pathogen`.
 2. It runs all tests once without changes. They have to pass.
 3. For each mutant it changes one file in a copy, runs `blood test`, and puts the file back. Blood only compiles and runs again what the change affects.
 4. `blood test --json` gives each test a hash of all the code it can reach. If a mutant changes no test's hash, no test covers it. A failure in a test whose hash didn't change isn't held against the mutant.
@@ -161,7 +192,6 @@ The example's 25 mutants take about 3 seconds on 4 cores. Larger projects take l
 
 - Pathogen reads code with its own small parser, which doesn't know types. Some mutants won't compile. They're reported as errors and don't count.
 - Code inside `${..}` in a string isn't changed.
-- Every run starts from scratch.
 
 ## Doesn't Blood's verification make this unnecessary?
 

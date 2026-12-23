@@ -14,9 +14,9 @@ pub struct Function {
     pub close: u64
 }
 
-/// Token indices, `hi` excluded.
+/// Token indices, `hi` excluded. `start` is the `fn` or `const` it belongs to.
 @derive(Copy, Eq, Show)
-pub struct Region { pub lo: u64, pub hi: u64 }
+pub struct Region { pub start: u64, pub lo: u64, pub hi: u64 }
 
 pub struct Items { pub functions: Vec<Function>, pub regions: Vec<Region> }
 
@@ -112,15 +112,16 @@ pub fn Items.of(s: Source) -> Items {
                     open
                     close: s.mates[open]
                 })
-                regions.push(Region { lo: open + 1, hi: s.mates[open] })
+                regions.push(Region { start: i, lo: open + 1, hi: s.mates[open] })
                 i = s.mates[open] + 1
             } else {
                 i += 1
             }
         } else if w == "const" {
+            let start = i
             while i < end && s.word(i) != "=" { i = s.skip(i) }
             let stop = value_end(s, i + 1)
-            if i + 1 < stop { regions.push(Region { lo: i + 1, hi: stop }) }
+            if i + 1 < stop { regions.push(Region { start, lo: i + 1, hi: stop }) }
             i = std.num.max(stop, i + 1)
         } else {
             i += 1

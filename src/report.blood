@@ -4,7 +4,7 @@
 /// editors that know Stryker know Pathogen.
 namespace pathogen
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.2.0"
 
 @derive(std.Json, Copy)
 struct Location { start: Position, end: Position }
@@ -176,6 +176,6 @@ pub fn Report.text(r: Report, colour: bool) -> str {
         let t = r.tally(f.path)
         if t.valid() + t.errors + t.ignored > 0 { out.push(row(f.path, width, t, r.thresholds, colour)) }
     }
-    out.push("\n${counted(r.tally("").valid(), "mutant")} scored in ${r.elapsed_ms / 1000}.${r.elapsed_ms / 100 % 10} s\n")
+    out.push("\n${counted(r.tally("").valid(), "mutant")} scored in ${r.elapsed_ms / 1000}.${r.elapsed_ms / 100 % 10} s${if r.kept > 0 { ", ${r.kept} of them from earlier runs" } else { "" }}\n")
     out
 }

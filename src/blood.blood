@@ -6,6 +6,7 @@ namespace pathogen
 struct TestRun {
     choices: Vec<Choice> = []
     refusals: Vec<Refusal> = []
+    compiler_hash: str = ""
 }
 
 /// One test. Its `cone` is a hash of all the code it can reach.

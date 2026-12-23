@@ -1,0 +1,183 @@
+namespace pathogen
+
+fn saw(tests: Vec<(str, str)>) -> Baseline {
+    let cones: Map<str, str> = Map.new()
+    for (n, c) in tests { cones.insert(n.clone(), c.clone()) }
+    Baseline { cones, names: [n.clone() for (n, _) in tests] }
+}
+
+fn past_run(tests: Vec<(str, str)>) -> PastRun {
+    PastRun { code: "code", timeout: 10, tests: [PastTest { name: n.clone(), cone: c.clone() } for (n, c) in tests] }
+}
+
+/// The tests `a`, `b` and `c` as they were.
+fn before() -> PastRun { past_run([("a", "1"), ("b", "2"), ("c", "3")]) }
+
+fn result(status: str, killed_by: Vec<u64>, covered_by: Vec<u64>) -> PastResult {
+    PastResult { file: "f", key: "k", run: 0, status: status.clone(), killed_by: killed_by.clone(), covered_by: covered_by.clone(), reason: "why" }
+}
+
+fn decided(r: PastResult, now: Baseline, timeout: u64) -> Step {
+    let then = before()
+    step(r, then, then.since(PastRun { code: "code", timeout, tests: [] }, now), now, timeout)
+}
+
+test "a kill holds as long as one of the tests that failed is the same" {
+    let r = result("Killed", [0, 1], [0, 1, 2])
+    assert decided(r, saw([("a", "1"), ("b", "2"), ("c", "3")]), 10) == .Keep(Verdict { status: .Killed, killed_by: ["a", "b"], covered_by: ["a", "b", "c"], reason: "why" })
+    assert decided(r, saw([("a", "9"), ("b", "2"), ("d", "4")]), 10) == .Keep(Verdict { status: .Killed, killed_by: ["b"], covered_by: ["a", "b"], reason: "" })
+    assert decided(r, saw([("a", "9"), ("c", "3")]), 10) == .Test
+}
+
+test "after a mutant was missed, only new and changed tests are asked" {
+    let r = result("Survived", [], [0, 1])
+    assert decided(r, saw([("a", "1"), ("b", "2"), ("c", "3")]), 10) == .Keep(passed_all(["a", "b"]))
+    assert decided(r, saw([("a", "1"), ("b", "9"), ("c", "3"), ("d", "4")]), 10) == .Ask { tests: ["b", "d"], passed: ["a"] }
+    assert decided(r, saw([("c", "3")]), 10) == .Keep(passed_all([]))
+    assert decided(r, saw([("a", "8"), ("b", "9")]), 10) == .Test
+    assert decided(result("NoCoverage", [], []), saw([("a", "1"), ("d", "4")]), 10) == .Ask { tests: ["d"], passed: [] }
+}
+
+test "the time limit matters where it could change the answer" {
+    let all = saw([("a", "1"), ("b", "2"), ("c", "3")])
+    let slow = result("Timeout", [], [0])
+    assert decided(slow, all, 10) is .Keep(_) && decided(slow, all, 9) is .Keep(_) && decided(slow, all, 11) == .Test
+    assert decided(slow, saw([("a", "9"), ("b", "2")]), 10) == .Test
+    let missed = result("Survived", [], [0])
+    assert decided(missed, all, 11) is .Keep(_) && decided(missed, all, 9) == .Test
+    assert decided(result("Killed", [0], [0]), all, 1) is .Keep(_)
+}
+
+test "a change that didn't compile is only believed if no code changed" {
+    let all = saw([("a", "1"), ("b", "2"), ("c", "3")])
+    let r = result("CompileError", [], [])
+    assert decided(r, all, 10) == .Keep(Verdict.plain(.CompileError, "why"))
+    assert decided(r, saw([("a", "9"), ("b", "2")]), 10) == .Test
+    let then = before()
+    assert step(r, then, then.since(PastRun { code: "other", timeout: 10, tests: [] }, all), all, 10) == .Test
+    assert decided(result("RuntimeError", [], []), all, 10) == .Test && decided(result("?", [], []), all, 10) == .Test
+}
+
+test "what new tests say is added to what the old ones said" {
+    let now = saw([("a", "1"), ("b", "2"), ("c", "3")])
+    let none = Verdict.plain(.NoCoverage, "")
+    assert none.with_passed([], now) == passed_all([]) && none.with_passed(["c"], now) == passed_all(["c"])
+    let killed = Verdict { status: .Killed, killed_by: ["b"], covered_by: ["b"], reason: "r" }
+    assert killed.with_passed(["c", "a"], now) == Verdict { status: .Killed, killed_by: ["b"], covered_by: ["a", "b", "c"], reason: "r" }
+    let bad = Verdict.plain(.CompileError, "r")
+    assert bad.with_passed(["a"], now) == bad
+}
+
+fn keys_of(code: str) -> Vec<str> fails { LexError, BadDirective } {
+    let s = Source.parse("a.blood", code)?
+    s.keys(s.mutants(0)?)
+}
+
+test "a mutant keeps its key while its own function stays the same" {
+    let code = "fn f(a: u64) -> u64 { a + 1 + 1 }\nconst C: u64 = 1 + 2\n"
+    let keys = keys_of(code)?
+    let set: Set<str> = Set.new()
+    for k in keys { let _ = set.insert(k.clone()) }
+    assert keys.len() > 3 && set.len() == keys.len() && !set.contains("")
+    // Moved, with other layout and comments.
+    let moved = keys_of("fn g() -> bool { true }\n\nfn f(a: u64)  -> u64 { // why\n a + 1  + 1 }\nconst C: u64 =  1 + 2")?
+    assert moved != keys
+    assert keys_of("// top\n\nfn f(a:  u64) -> u64 { a + 1  + 1 } // end\nconst C: u64 =  1 + 2")? == keys
+    for k in keys_of("fn f(a: u64) -> u64 { a + 1 + 2 }\nconst C: u64 = 2 + 1\n")? { assert !set.contains(k) }
+    for k in keys_of("fn f(b: u64) -> u64 { a + 1 + 1 }")? { assert !set.contains(k) }
+}
+
+test "mutants that can't be told apart have no key" {
+    let keys = keys_of("impl A for B { fn f() -> bool { true } }\nimpl A for C { fn f() -> bool { true } }\nfn g() -> bool { true }")?
+    assert keys.len() == 6 && [k.is_empty() for k in keys] == [true, true, true, true, false, false]
+}
+
+fn quick_mutant(id: u64, file: str) -> Mutant {
+    let here = Position { line: 1, column: 1 }
+    Mutant { id, file: file.clone(), edit: Edit { mutator: .BooleanLiteral, lo: 0, hi: 1, replacement: "" }, from: here, to: here, original: "", ignored: .None }
+}
+
+test "results of files a run didn't look at stay, and those of code that's gone don't" {
+    let old = Past.none("c")
+    old.runs = [before(), past_run([("z", "9")])]
+    old.results = [result("Survived", [], [0]), result("Survived", [], [0]), result("Killed", [0], [0]), result("Killed", [0], [0])]
+    for i in 0..4 {
+        old.results[i].file = ["kept", "gone", "f", "f"][i].clone()
+        old.results[i].key = ["k", "k", "old", "again"][i].clone()
+    }
+    old.results[1].run = 1
+    let verdicts: Map<u64, Verdict> = Map.new()
+    verdicts.insert(0, Verdict { status: .Killed, killed_by: ["b"], covered_by: ["b"], reason: "" })
+    verdicts.insert(1, Verdict.plain(.RuntimeError, ""))
+    let there: Set<str> = Set.new()
+    for k in ["again", "bad"] { let _ = there.insert(k.clone()) }
+    let present: Map<str, Set<str>> = Map.new()
+    present.insert("f", there)
+    let run = past_run([("a", "1"), ("b", "5")])
+    let new = old.updated(run, [quick_mutant(0, "f"), quick_mutant(1, "f")], ["again", "bad"], verdicts, ["f", "kept"], present)
+    assert ["${r.file} ${r.key} ${r.status} ${r.run}" for r in new.results] == ["f again Killed 0", "kept k Survived 1"]
+    assert new.results[0].killed_by == [1] && new.runs == [run, before()]
+}
+
+test "a file from another version or a damaged one is left alone" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = "${t.path()}/deep/i.json"
+        assert Past.read(path, "c")? is .None
+        let p = Past.none("c")
+        p.runs = [before()]
+        p.results = [result("Killed", [2], [2])]
+        p.write(path)?
+        assert Past.read(path, "d")? is .None && std.sys.Fs.list("${t.path()}/deep")?.len() == 1
+        assert Past.read(path, "c")? is .Some(_)
+        p.results = [result("Killed", [3], [2])]
+        p.write(path)?
+        assert Past.read(path, "c")? is .None
+        p.results = [result("Killed", [2], [3])]
+        p.write(path)?
+        assert Past.read(path, "c")? is .None
+        p.results = [result("Killed", [2], [2])]
+        p.results[0].run = 1
+        p.write(path)?
+        assert Past.read(path, "c")? is .None
+        p.results = []
+        p.format = 99
+        p.write(path)?
+        assert Past.read(path, "c")? is .None
+        std.sys.write_text(path, "{")?
+        assert Past.read(path, "c")? is .None
+    }
+}
+
+fn verdicts(r: Report) -> Vec<str> { ["${status_name(o.verdict.status)}" for o in r.outcomes] }
+
+test "an incremental run says the same as a new one, with less work" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c = project(root, CODE)?
+        c.mutate = ["a.blood"]
+        c.incremental = true
+        let first = run(root, c, false)?
+        assert first.kept == 0 && exists("$root/pathogen-report/incremental.json")
+        let again = run(root, c, false)?
+        assert again.kept == 4 && verdicts(again) == verdicts(first) && again.outcomes[3].verdict == first.outcomes[3].verdict
+        c.force = true
+        assert run(root, c, false)?.kept == 0
+        c.force = false
+        // The only test reaches all of a.blood, so any change there means starting over.
+        put(root, "a.blood", CODE.replace("true", "false"))?
+        assert run(root, c, false)?.kept == 0
+        // Blood's store is kept as well. One that doesn't work is replaced.
+        assert std.sys.Fs.read_text("$root/.blood/pathogen/x")? == "fine\n"
+        put(root, ".blood/pathogen/x", "bad")?
+        assert run(root, c, false)?.kept == 4 && std.sys.Fs.read_text("$root/.blood/pathogen/x")? == "fine\n"
+        c.incremental_file = "else.json"
+        assert run(root, c, false)?.kept == 0 && exists("$root/else.json")
+        assert run(root, c, false)?.kept == 4
+        c.incremental = false
+        assert run(root, c, false)?.kept == 0
+    }
+}

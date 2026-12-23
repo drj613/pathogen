@@ -16,6 +16,9 @@ struct Cli {
     @cli.Command(short: "r", long: "reporter", value_name: "NAME", help: "text, json or html (repeatable); default: text") reporters: Vec<str>,
     @cli.Command(short: "o", value_name: "FOLDER", help: "where the json and html reports go; default: pathogen-report") output: Option<str>,
     @cli.Command(long: "break", value_name: "PERCENT", help: "exit with 1 if the score is lower than this") fail_below: Option<u64>,
+    @cli.Command(short: "i", help: "only test what may have changed since the last run with this option") incremental: bool,
+    @cli.Command(long: "incremental-file", value_name: "FILE", help: "where to keep the results for that; default: incremental.json in the output folder") incremental_file: Option<str>,
+    @cli.Command(help: "with --incremental: test everything again") force: bool,
     @cli.Command(value_name: "FILE", help: "the settings file; default: pathogen.json") config: Option<str>,
     @cli.Command(value_name: "PROGRAM", help: "the Blood compiler to use; default: blood") blood: Option<str>,
     @cli.Command(short: "q", help: "don't show progress") quiet: bool,
@@ -33,6 +36,9 @@ fn Cli.over(c: Cli, move base: Config) -> Config {
     out.workers = c.workers ?? out.workers
     out.timeout = c.timeout ?? out.timeout
     out.thresholds.fail_below = c.fail_below ?? out.thresholds.fail_below
+    out.incremental = out.incremental || c.incremental
+    out.force = out.force || c.force
+    if c.incremental_file is .Some(f) { out.incremental_file = f.clone() }
     if c.output is .Some(o) { out.output = o.clone() }
     if c.blood is .Some(b) { out.blood = b.clone() }
     out

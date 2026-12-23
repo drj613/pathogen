@@ -1,0 +1,253 @@
+/// Results kept from one run to the next, so that a run only tests what may have changed.
+///
+/// `blood test` gives each test a hash of all the code it can reach. A test whose hash is the same
+/// as last time runs the same code with the same mutant in it, so what it said about that mutant
+/// still holds. Only what tests read from outside the code, such as files, can prove that wrong.
+namespace pathogen
+
+/// Changes when the file or the way Pathogen judges a mutant does. Files with another one aren't used.
+const PAST_FORMAT: u64 = 1
+
+/// A test, and the hash of the code it reached.
+@derive(std.Json, Eq)
+struct PastTest { name: str, cone: str }
+
+/// What a run saw before it changed anything. Results point at the run they come from, as a run
+/// may leave out files or tests that another one had.
+@derive(std.Json, Eq)
+struct PastRun {
+    /// The hash of all code that can be mutated, and of the manifests.
+    code: str
+    timeout: u64
+    tests: Vec<PastTest>
+}
+
+/// A mutant's verdict. Tests are given by their position in the run's list.
+@derive(std.Json)
+struct PastResult {
+    file: str
+    key: str
+    run: u64
+    status: str
+    @std.Json(omit_empty: true) killed_by: Vec<u64> = []
+    @std.Json(omit_empty: true) covered_by: Vec<u64> = []
+    @std.Json(omit_empty: true) reason: str = ""
+}
+
+@derive(std.Json)
+struct Past { format: u64, compiler: str, runs: Vec<PastRun>, results: Vec<PastResult> }
+
+fn Past.none(compiler: str) -> Past { Past { format: PAST_FORMAT, compiler: compiler.clone(), runs: [], results: [] } }
+
+/// Reads what earlier runs found out. `.None` if there is nothing this run can use.
+fn Past.read(path: str, compiler: str) -> Option<Past> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? { return .None }
+    let past = try { std.json.decode<Past>(std.sys.Fs.read_text(path)?)? } catch {
+        std.json.Bad { .. } => return .None
+        std.Malformed { .. } => return .None
+        _ => ?
+    }
+    if past.format != PAST_FORMAT || past.compiler != compiler { return .None }
+    for r in past.results {
+        if r.run >= past.runs.len() { return .None }
+        let run = past.runs[r.run]
+        if r.killed_by.any({ t => t >= run.tests.len() }) || r.covered_by.any({ t => t >= run.tests.len() }) { return .None }
+    }
+    .Some(past)
+}
+
+/// Writes the file in one go, so that being interrupted can't leave half of it.
+fn Past.write(p: Past, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+    std.sys.write_text("$path.new", std.json.encode(p))?
+    std.sys.Fs.rename("$path.new", path)?
+}
+
+fn short_hash(text: str) -> str {
+    let hash = std.hash.blake3(std.bytes.of_str(text))
+    let out: Vec<u8> = []
+    for i in 0..16 {
+        out.push(std.enc.hex_digit_lower((hash[i] >> 4).to_u64()))
+        out.push(std.enc.hex_digit_lower((hash[i] & 15).to_u64()))
+    }
+    str.from_utf8(out) ?? ""
+}
+
+/// Names each mutant by the function or constant it's in and its place there, so that it's still
+/// the same one after changes elsewhere in the file. Layout and comments don't count. `""` for
+/// mutants that can't be told apart.
+fn Source.keys(s: Source, mutants: Vec<Mutant>) -> Vec<str> {
+    let regions = Items.of(s).regions
+    let texts: Vec<str> = []
+    for r in regions {
+        let text = ""
+        for i in r.start..std.num.min(r.hi + 1, s.tokens.len()) { text.push("${if i > r.start && s.tokens[i].newline { "\n" } else { " " }}${s.word(i)}") }
+        texts.push(text)
+    }
+    let out: Vec<str> = []
+    let seen: Map<str, u64> = Map.new()
+    let at: u64 = 0
+    for m in mutants {
+        while at + 1 < regions.len() && m.edit.lo >= s.tokens[regions[at + 1].start].lo { at += 1 }
+        let r = regions[at]
+        let first: u64 = 0
+        let last: u64 = 0
+        for i in r.start..std.num.min(r.hi + 1, s.tokens.len()) {
+            if s.tokens[i].lo < m.edit.lo { first += 1 }
+            if s.tokens[i].hi <= m.edit.hi { last += 1 }
+        }
+        let key = short_hash("${m.edit.mutator.name()} $first $last ${m.edit.replacement}\n${texts[at]}")
+        seen.insert(key.clone(), (seen.get(key) ?? 0) + 1)
+        out.push(key)
+    }
+    [if (seen.get(k) ?? 0) == 1 { k.clone() } else { "" } for k in out]
+}
+
+/// What to do about a mutant, given what an earlier run said.
+@derive(Eq, Show)
+enum Step {
+    /// The verdict still holds.
+    Keep(Verdict)
+    /// Only these tests can say something new. The others passed, and the second list reaches the change.
+    Ask { tests: Vec<str>, passed: Vec<str> }
+    /// Test it as if for the first time.
+    Test
+}
+
+fn PastRun.names(r: PastRun, tests: Vec<u64>) -> Vec<str> { [r.tests[t].name.clone() for t in tests] }
+
+/// The tests of this run that are new or reach other code than they did in `r`.
+fn PastRun.fresh(r: PastRun, now: Baseline) -> Vec<str> {
+    let then: Map<str, str> = Map.new()
+    for t in r.tests { then.insert(t.name.clone(), t.cone.clone()) }
+    [n.clone() for n in now.names if (then.get(n) ?? "?") != (now.cones.get(n) ?? "")]
+}
+
+fn status_named(name: str) -> Status {
+    for s in [Status.Killed, Status.Survived, Status.NoCoverage, Status.Timeout, Status.CompileError] {
+        if status_name(s) == name { return s }
+    }
+    .RuntimeError
+}
+
+/// Which tests changed since one of the past runs, and whether anything else did.
+struct Since {
+    fresh: Vec<str>
+    /// The tests that are still here and reach the same code.
+    same: Set<str>
+    same_code: bool
+}
+
+fn PastRun.since(then: PastRun, run: PastRun, now: Baseline) -> Since {
+    let fresh = then.fresh(now)
+    let changed: Set<str> = Set.new()
+    for n in fresh { let _ = changed.insert(n.clone()) }
+    let same: Set<str> = Set.new()
+    for n in now.names { if !changed.contains(n) { let _ = same.insert(n.clone()) } }
+    Since { fresh, same, same_code: then.code == run.code }
+}
+
+fn step(r: PastResult, run: PastRun, since: Since, now: Baseline, timeout: u64) -> Step {
+    let killed_by = [n.clone() for n in run.names(r.killed_by) if since.same.contains(n)]
+    let covered_by = [n.clone() for n in run.names(r.covered_by) if since.same.contains(n)]
+    let status = status_named(r.status)
+    match status {
+        .Killed => {
+            if killed_by.is_empty() { return .Test }
+            let first = run.names(r.killed_by)[0].clone()
+            let reason = if killed_by[0] == first { r.reason.clone() } else { "" }
+            // A test that changed most likely still reaches this, but it hasn't been asked.
+            .Keep(Verdict { status, killed_by, covered_by: [n.clone() for n in run.names(r.covered_by) if now.cones.contains(n)], reason })
+        }
+        .Timeout => if timeout <= run.timeout && covered_by.len() == r.covered_by.len() {
+            .Keep(Verdict { status, killed_by: [], covered_by, reason: r.reason.clone() })
+        } else { .Test }
+        .Survived | .NoCoverage => {
+            if timeout < run.timeout { return .Test }
+            if since.fresh.is_empty() { return .Keep(passed_all(covered_by)) }
+            if since.fresh.len() == now.names.len() || since.fresh.len() > MOST_ASKED { return .Test }
+            .Ask { tests: since.fresh.clone(), passed: covered_by }
+        }
+        .CompileError => if since.same_code && since.fresh.is_empty() { .Keep(Verdict.plain(status, r.reason)) } else { .Test }
+        .RuntimeError | .Ignored => .Test
+    }
+}
+
+/// More tests than this don't fit on a command line for sure.
+const MOST_ASKED: u64 = 500
+
+fn passed_all(covered_by: Vec<str>) -> Verdict {
+    Verdict { status: if covered_by.is_empty() { Status.NoCoverage } else { Status.Survived }, killed_by: [], covered_by: covered_by.clone(), reason: "" }
+}
+
+/// Puts what the tests of an `Ask` said together with what was known about the others.
+fn Verdict.with_passed(v: Verdict, passed: Vec<str>, now: Baseline) -> Verdict {
+    if v.status is .CompileError { return v.clone() }
+    let covered_by = [n.clone() for n in now.names if v.covered_by.contains(n) || passed.contains(n)]
+    if v.status is .Survived | .NoCoverage { return passed_all(covered_by) }
+    Verdict { status: v.status, killed_by: v.killed_by.clone(), covered_by, reason: v.reason.clone() }
+}
+
+/// What to do about each mutant, by id. One that isn't in it has to be tested.
+fn Past.steps(past: Past, mutants: Vec<Mutant>, keys: Vec<str>, run: PastRun, now: Baseline) -> Map<u64, Step> {
+    let known: Map<str, u64> = Map.new()
+    for i in 0..past.results.len() { known.insert("${past.results[i].file}\n${past.results[i].key}", i) }
+    let since = [r.since(run, now) for r in past.runs]
+    let out: Map<u64, Step> = Map.new()
+    for m in mutants {
+        if m.ignored is .Some(_) { continue }
+        let key = "${m.file}\n${keys[m.id]}"
+        if keys[m.id].is_empty() || !known.contains(key) { continue }
+        let r = past.results[known.get(key) ?? 0]
+        out.insert(m.id, step(r, past.runs[r.run], since[r.run], now, run.timeout))
+    }
+    out
+}
+
+fn positions(place: Map<str, u64>, names: Vec<str>) -> Vec<u64> { [place.get(n) ?? 0 for n in names if place.contains(n)] }
+
+/// Adds the verdicts of a run and drops what no longer describes the project.
+///
+/// `present` has every mutant there is in the files the run looked at, also if it wasn't tested.
+/// For files it didn't look at, everything stays.
+fn Past.updated(past: Past, run: PastRun, mutants: Vec<Mutant>, keys: Vec<str>, verdicts: Map<u64, Verdict>, sources: Vec<str>, present: Map<str, Set<str>>) -> Past {
+    let place: Map<str, u64> = Map.new()
+    for i in 0..run.tests.len() { place.insert(run.tests[i].name.clone(), i) }
+    // Until the end, `run` is one past the old ones.
+    let here = past.runs.len()
+    let results: Vec<PastResult> = []
+    let done: Set<str> = Set.new()
+    for m in mutants {
+        if !verdicts.contains(m.id) { continue }
+        let v = verdicts.get(m.id) ?? Verdict.plain(.Ignored, "")
+        if keys[m.id].is_empty() || v.status is .RuntimeError | .Ignored { continue }
+        let _ = done.insert("${m.file}\n${keys[m.id]}")
+        results.push(PastResult {
+            file: m.file.clone(), key: keys[m.id].clone(), run: here, status: status_name(v.status)
+            killed_by: positions(place, v.killed_by), covered_by: positions(place, v.covered_by), reason: v.reason.clone()
+        })
+    }
+    let names: Set<str> = Set.new()
+    for s in sources { let _ = names.insert(s.clone()) }
+    for r in past.results {
+        if done.contains("${r.file}\n${r.key}") || !names.contains(r.file) { continue }
+        if present.contains(r.file) && !(present.get(r.file) ?? Set.new()).contains(r.key) { continue }
+        results.push(r.clone())
+    }
+    // Keep only the runs that are still needed, each once.
+    let all = [r.clone() for r in past.runs]
+    all.push(run.clone())
+    let runs: Vec<PastRun> = []
+    let moved: Map<u64, u64> = Map.new()
+    for r in mut results {
+        if !moved.contains(r.run) {
+            let to = runs.len()
+            for i in 0..runs.len() { if runs[i] == all[r.run] { to = i } }
+            if to == runs.len() { runs.push(all[r.run].clone()) }
+            moved.insert(r.run, to)
+        }
+        r.run = moved.get(r.run) ?? 0
+    }
+    results.sort_by { a, b => if a.file != b.file { a.file.cmp(b.file) } else { a.key.cmp(b.key) } }
+    Past { format: PAST_FORMAT, compiler: past.compiler.clone(), runs, results }
+}

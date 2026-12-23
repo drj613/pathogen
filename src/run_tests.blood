@@ -1,13 +1,15 @@
 namespace pathogen
 
 /// Stands in for `blood`: the test `t` reaches everything and fails once `+` is gone from a.blood,
-/// and `check` refuses `true` in b.blood.
+/// and `check` refuses `true` in b.blood. It can't work with a store that says `bad`.
 const FAKE: str = r#"#!/bin/sh
 cone=$(cksum < a.blood)
 stop=Complete
 grep -q "a + b" a.blood || stop=Failed
 grep -q "true" b.blood && [ $1 = check ] && echo '{"ok":false}' && exit 1
 grep -q "broken" a.blood && exit 3
+grep -q "bad" .blood/x 2>/dev/null && exit 3
+mkdir -p .blood && echo fine > .blood/x
 case $1 in
 check) echo '{"ok":true}' ;;
 test) echo "{\"choices\":[{\"name\":\"t\",\"cone\":\"$cone\",\"refusal\":\"\",\"observation\":{\"stop\":\"$stop\",\"detail\":\"\"}}],\"refusals\":[]}" ;;

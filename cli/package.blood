@@ -1,6 +1,6 @@
 Package {
     name: "pathogen-cli"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "pathogen_cli.main"
     deps: [
         Dep { name: "pathogen", caps: [.Fs, .Process, .Env, .Clock, .Stdio, .Scheduler] }

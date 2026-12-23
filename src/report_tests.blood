@@ -11,7 +11,7 @@ fn sample() -> Report fails { LexError, BadDirective } {
         if v.status is .Killed { v.killed_by = ["t1"] }
         outcomes.push(Outcome { mutant: all[i].clone(), verdict: v })
     }
-    Report { files: [s], outcomes, tests: ["t1"], thresholds: Thresholds {}, elapsed_ms: 1234 }
+    Report { files: [s], outcomes, tests: ["t1"], thresholds: Thresholds {}, elapsed_ms: 1234, kept: 0 }
 }
 
 test "the text shows what was missed, as a change" {
