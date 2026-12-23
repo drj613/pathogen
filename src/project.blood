@@ -54,13 +54,16 @@ fn read_manifest(path: str, field: str) -> Vec<str> needs { std.sys.Fs } fails {
     }
 }
 
-/// The project around `start`, an absolute path: the nearest workspace, or else the nearest package.
+/// The project around `start`, an absolute path: the nearest workspace, or the nearest package if
+/// there is none or the package isn't one of its members.
 pub fn Project.find(start: str) -> Project needs { std.sys.Fs } fails { Problem } {
     let package = ""
     let dir = start.clone()
     loop {
         if exists("$dir/workspace.blood") {
             let members = read_manifest("$dir/workspace.blood", "members")?
+            let own = relative_to(dir, package)
+            if !package.is_empty() && !own.is_empty() && !members.any({ m => is_member(own, m) }) { break }
             return Project { start: relative_to(dir, start), root: dir, members: .Some(members) }
         }
         if package.is_empty() && exists("$dir/package.blood") { package = dir.clone() }

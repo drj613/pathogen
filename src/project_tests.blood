@@ -36,6 +36,9 @@ test "a workspace's sources come from its members" {
         let p = Project.find("$root/pkg/one")?
         assert p.root == root && p.start == "pkg/one"
         assert p.sources()? == ["app/lib.blood", "pkg/one/lib.blood"]
+        assert Project.find(root)?.root == root
+        let alone = Project.find("$root/stray")?
+        assert alone.root == "$root/stray" && alone.sources()? == ["lib.blood"]
     }
 }
 

@@ -1,0 +1,182 @@
+# Pathogen
+
+Mutation testing for [Blood](https://blood-lang.org/).
+
+Pathogen puts small bugs into your code, one at a time, and runs your tests against each. A test should fail. If none does, you've found a bug your tests would let through.
+
+The idea and most of the names come from [Stryker](https://stryker-mutator.io/).
+
+> Early days: Pathogen 0.1.0 was built for and tested with Blood 0.0.21 on Linux. Blood itself still changes often.
+
+## Install
+
+You need [Blood](https://github.com/anomalyco/blood#readme) and Clang 16 or later.
+
+```sh
+git clone https://github.com/drj613/pathogen
+cd pathogen
+blood build pathogen_cli.main --release -o pathogen
+```
+
+Put the `pathogen` file somewhere on your `PATH`.
+
+## Use
+
+Run it in your project:
+
+```sh
+pathogen                         # everything in the current folder
+pathogen src/price.blood         # one file
+pathogen src/price.blood:10-40   # some of its lines
+pathogen --list                  # show the mutants without testing them
+pathogen -r text -r html         # also write pathogen-report/mutation.html
+```
+
+The [example](example) has three passing tests. Here is part of what Pathogen says about it:
+
+```
+Survived EqualityOperator shop.blood:6:14
+-     if cents >= 10_000 { cents - cents / 10 } else { cents }
++     if cents > 10_000 { cents - cents / 10 } else { cents }
+Reached by example.a total adds everything up, example.big orders get a discount
+
+File         Score   Killed  Timeout Survived   No cov   Errors  Ignored
+All files    68.00       17        0        2        6        0        0
+shop.blood   68.00       17        0        2        6        0        0
+```
+
+So no test buys for exactly 10,000 cents. Adding `assert discounted(10_000) == 9_000` kills that mutant.
+
+![The HTML report for the example](docs/report.png)
+
+### What the results mean
+
+| Result | Meaning | Score |
+| --- | --- | --- |
+| Killed | A test failed | counts for you |
+| Timeout | A test ran too long, as with an endless loop | counts for you |
+| Survived | Tests run this code, but all passed | counts against you |
+| No coverage | No test reaches this code | counts against you |
+| Error | The change doesn't compile, or the test runner gave no clear answer | not counted |
+| Ignored | Left out by a comment | not counted |
+
+The score is the share of counted mutants that were killed or timed out. You don't need 100: some mutants behave just like the original, and no test can tell them apart.
+
+### In CI
+
+`pathogen --break 75` exits with 1 if the score is below 75. It exits with 2 if it couldn't run, for example because a test already fails. The whole project can take a while, so consider giving it only the files that matter most.
+
+## Mutators
+
+| Name | Changes |
+| --- | --- |
+| `ArithmeticOperator` | `+` ↔ `-`, `*` ↔ `/`, `%` → `*` |
+| `AssignmentOperator` | `+=` ↔ `-=`, `*=` ↔ `/=`, `&=` ↔ <code>&#124;=</code>, and so on |
+| `ArrayLiteral` | `[a, b]` → `[]` |
+| `BitwiseOperator` | `&` ↔ <code>&#124;</code>, `<<` ↔ `>>`, `^` → `&` |
+| `BooleanLiteral` | `true` ↔ `false`, `!x` → `x` |
+| `ConditionalExpression` | an `if` condition → `true` and `false`, a `while` condition → `false` |
+| `EqualityOperator` | `==` ↔ `!=`; `<` → `<=` and `>=`, and likewise for the others |
+| `FallbackOperator` | `a ?? b` → `b` |
+| `FunctionBody` | the whole body → a plain value such as `0`, `""`, `[]` or `.None` |
+| `LogicalOperator` | `&&` ↔ <code>&#124;&#124;</code> |
+| `MethodCall` | `min` ↔ `max`, `any` ↔ `all`, `find` ↔ `rfind`, `starts_with` ↔ `ends_with`, and similar pairs |
+| `RangeBound` | `a..b` ↔ `a..=b` in a `for` |
+| `StringLiteral` | `"text"` → `""`, `""` → some text |
+| `UnaryOperator` | `-x` → `x`, `~x` → `x` |
+
+Tests, `requires` and `ensures` are never changed: they're what catches the mutants.
+
+## Leave code alone
+
+```blood
+// pathogen disable next-line: only for speed
+if n < 16 { return insertion_sort(n) }
+
+// pathogen disable StringLiteral, FunctionBody: debug output
+fn describe(..) { .. }
+// pathogen restore
+```
+
+Without `next-line`, a comment holds until `restore` or the end of the file. The mutator names and the reason may be left out. The comment needs a line of its own above the code.
+
+## Settings
+
+Everything in `pathogen.json` is optional. These are the defaults:
+
+```json
+{
+    "mutate": [],
+    "exclude": [],
+    "mutators": [],
+    "excludeMutators": [],
+    "tests": [],
+    "workers": 0,
+    "timeout": 10,
+    "thresholds": { "high": 80, "low": 60, "break": 0 },
+    "reporters": ["text"],
+    "output": "pathogen-report",
+    "blood": "blood"
+}
+```
+
+- `mutate` and `exclude` take files and folders, not patterns. Empty means everything in the current folder.
+- `tests` takes what `blood test` takes. Empty means every test.
+- `workers` is how many mutants to test at once. 0 means one for each core, up to 8.
+- `timeout` is in seconds, for one test.
+- `high` and `low` only choose colours. `break` is the score below which the run fails.
+- `reporters` can be `text`, `json` and `html`. The JSON is Stryker's [report format](https://github.com/stryker-mutator/mutation-testing-elements), so tools made for that can read it.
+
+`pathogen --help` lists the same settings as options. An option replaces the setting, except that `--exclude` and `--exclude-mutator` add to it.
+
+## Use it from Blood
+
+```sh
+blood pkg add github:drj613/pathogen --branch=main --caps=Fs --caps=Process --caps=Env --caps=Clock --caps=Stdio --caps=Scheduler
+```
+
+```blood
+let report = pathogen.run("/path/to/project", pathogen.Config { mutate: ["src/price.blood"] }, false)?
+for o in report.outcomes {
+    if o.verdict.status is .Survived { std.sys.Stdio.eprintln("${o.mutant.file}:${o.mutant.from.line}") }
+}
+```
+
+`pathogen.plan` finds the mutants without testing them. `Report` has `text`, `json`, `html`, `tally` and `passes`.
+
+## How it works
+
+1. Pathogen copies your project to a temporary folder, one copy for each worker. Your own files are only read.
+2. It runs all tests once without changes. They have to pass.
+3. For each mutant it changes one file in a copy, runs `blood test`, and puts the file back. Blood only compiles and runs again what the change affects.
+4. `blood test --json` gives each test a hash of all the code it can reach. If a mutant changes no test's hash, no test covers it. A failure in a test whose hash didn't change isn't held against the mutant.
+
+Stryker builds all mutants into one program and switches between them. Blood tracks effects in types, so a switch like that wouldn't compile inside a pure function.
+
+### Speed
+
+The example's 25 mutants take about 3 seconds on 4 cores. Larger projects take longer for each mutant. Tests that use files, processes or the network slow every mutant down, because Blood runs them again each time. Use `--test` to leave them out.
+
+### Limits
+
+- Pathogen reads code with its own small parser, which doesn't know types. Some mutants won't compile. They're reported as errors and don't count.
+- Code inside `${..}` in a string isn't changed.
+- Every run starts from scratch.
+
+## Doesn't Blood's verification make this unnecessary?
+
+No. They answer different questions.
+
+- `requires` and `ensures` are mostly checked while the code runs, so they catch a bug only if a test gets there.
+- Blood's `pkg/verify` proves things about a model you write by hand. The code can still differ from the model.
+- Types and effects won't notice `>=` where you meant `>`.
+
+They do work well together: a good `ensures` kills mutants without another assertion.
+
+## Work on Pathogen
+
+```sh
+blood check && blood test
+```
+
+`src/` is the library and `cli/` the program. `src/elements.blood` is generated: see [third_party/NOTICE.md](third_party/NOTICE.md), which also covers its licence.

@@ -57,6 +57,7 @@ pub fn plan(start: str, config: Config) -> Plan needs { std.sys.Fs } fails { Pro
         let path = target(t, project.start)?.path
         if !used.contains(path) { fail Problem { message: "`$t` names no code that can be mutated" } }
     }
+    if files.is_empty() { fail Problem { message: "there is no code to mutate in $start" } }
     Plan { project, files, mutants }
 }
 

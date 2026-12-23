@@ -86,6 +86,9 @@ test "settings choose the files, lines and mutators" {
         assert plan(root, c)?.mutants.len() == 2
         c.mutate = ["c.blood"]
         assert plan_error(root, c)?.contains("c.blood")
+        c.mutate = []
+        c.exclude = ["."]
+        assert plan_error(root, c)?.contains("no code")
     }
 }
 
