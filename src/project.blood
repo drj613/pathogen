@@ -1,0 +1,161 @@
+/// Finds a project's files, and copies the project so that mutants never touch the original.
+namespace pathogen
+
+/// The folder `blood` works from, and where in it the run started.
+@derive(Eq, Show)
+pub struct Project {
+    pub root: str
+    /// The current folder from `root`, `""` if they're the same.
+    pub start: str
+    /// The workspace's `members`, `.None` for a single package.
+    members: Option<Vec<str>>
+}
+
+/// Something in `mutate`: a path, and lines if only those count.
+@derive(Eq, Show)
+struct Target { path: str, first: u64, last: u64 }
+
+const SKIPPED: [str; 5] = [".git", ".blood", ".jj", ".hg", "node_modules"]
+
+fn join_path(a: str, b: str) -> str {
+    if a.is_empty() || a == "." { return b.clone() }
+    if b.is_empty() || b == "." { return a.clone() }
+    "$a/$b"
+}
+
+/// Whether `path` is `folder` or in it. `""` holds everything.
+fn is_in(path: str, folder: str) -> bool {
+    folder.is_empty() || folder == "." || path == folder || path.starts_with("$folder/")
+}
+
+fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// The strings a manifest gives for `field`, whether that's one or a list.
+fn manifest_strings(text: str, field: str) -> Vec<str> fails { LexError } {
+    let s = Source.parse("", text)?
+    let out: Vec<str> = []
+    for i in 0..s.tokens.len() {
+        if s.word(i) != field || s.word(i + 1) != ":" { continue }
+        let end = if s.word(i + 2) == "[" { s.mates[i + 2] } else { i + 3 }
+        for k in i + 2..end {
+            let w = s.word(k)
+            if w.starts_with("\"") { out.push(w[1..w.len() - 1].clone()) }
+        }
+        return out
+    }
+    out
+}
+
+fn read_manifest(path: str, field: str) -> Vec<str> needs { std.sys.Fs } fails { Problem } {
+    try { manifest_strings(std.sys.Fs.read_text(path)?, field)? } catch {
+        LexError { message, .. } => fail Problem { message: "$path: $message" }
+        std.sys.IoError { kind, .. } => fail Problem { message: "$path: $kind" }
+        std.Malformed { .. } => fail Problem { message: "$path isn't UTF-8 text" }
+    }
+}
+
+/// The project around `start`, an absolute path: the nearest workspace, or else the nearest package.
+pub fn Project.find(start: str) -> Project needs { std.sys.Fs } fails { Problem } {
+    let package = ""
+    let dir = start.clone()
+    loop {
+        if exists("$dir/workspace.blood") {
+            let members = read_manifest("$dir/workspace.blood", "members")?
+            return Project { start: relative_to(dir, start), root: dir, members: .Some(members) }
+        }
+        if package.is_empty() && exists("$dir/package.blood") { package = dir.clone() }
+        let up = std.path.parent(dir) ?? ""
+        if up.is_empty() || up == dir { break }
+        dir = up
+    }
+    if package.is_empty() { fail Problem { message: "there is no package.blood or workspace.blood in $start or above it" } }
+    Project { start: relative_to(package, start), root: package, members: .None }
+}
+
+fn relative_to(root: str, path: str) -> str {
+    let r = std.path.relative(root, path)
+    if r == "." { "" } else { r }
+}
+
+/// Whether a workspace pattern (`app`, `pkg/*`, `pkg/**`) names this folder.
+fn is_member(dir: str, pattern: str) -> bool {
+    let p = std.path.normalize(pattern)
+    if p.ends_with("/**") { return dir != p[0..p.len() - 3] && is_in(dir, p[0..p.len() - 3]) }
+    if p.ends_with("/*") {
+        let parent = p[0..p.len() - 2]
+        return dir != parent && is_in(dir, parent) && !dir[parent.len() + 1..dir.len()].contains("/")
+    }
+    dir == p || (p == "." && dir.is_empty())
+}
+
+/// Files that only hold tests, going by Blood's naming rules.
+fn is_test_file(name: str) -> bool {
+    name == "tests.blood" || name.ends_with("_tests.blood") || name.ends_with("_spec.blood")
+}
+
+/// Every source file that can be mutated, from the root, sorted.
+pub fn Project.sources(p: Project) -> Vec<str> needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let out: Vec<str> = []
+    // A folder, and the `src` its package keeps its code in. `.None` outside every package.
+    let open: Vec<(str, Option<str>)> = [("", .None)]
+    while !open.is_empty() {
+        let (dir, src) = open.pop() ?? ("", .None)
+        let here = src
+        if exists(join_path(p.root, join_path(dir, "package.blood"))) {
+            let part = match p.members { .None => dir.is_empty(), .Some(all) => all.any({ m => is_member(dir, m) }) }
+            // Members can be inside a package that isn't one itself.
+            here = if part {
+                let own = read_manifest(join_path(p.root, join_path(dir, "package.blood")), "src")?
+                .Some(if own.is_empty() { dir.clone() } else { join_path(dir, std.path.normalize(own[0])) })
+            } else { .None }
+        }
+        for e in std.sys.Fs.list(join_path(p.root, dir))? {
+            let path = join_path(dir, e.name)
+            if e.kind is .Dir {
+                if !e.name.starts_with(".") && !one_of(e.name, SKIPPED) { open.push((path, here.clone())) }
+            } else if e.kind is .File && e.name.ends_with(".blood") && !is_test_file(e.name) && e.name != "package.blood" && e.name != "workspace.blood" {
+                if here is .Some(code) { if is_in(path, code) { out.push(path) } }
+            }
+        }
+    }
+    out.sort()
+    out
+}
+
+/// Reads `src/a.blood`, `src/a.blood:12` or `src/a.blood:10-20`.
+fn target(text: str, start: str) -> Target fails { Problem } {
+    let colon = text.rfind(":") ?? text.len()
+    let path = join_path(start, std.path.normalize(text[0..colon].clone()))
+    if colon == text.len() { return Target { path, first: 1, last: std.u64.MAX } }
+    let lines = text[colon + 1..text.len()]
+    let dash = lines.find("-") ?? lines.len()
+    let wrong = Problem { message: "`$text`: lines are given as `file.blood:12` or `file.blood:10-20`" }
+    let first = lines[0..dash].parse_u64() ?? 0
+    let last = if dash == lines.len() { first } else { lines[dash + 1..lines.len()].parse_u64() ?? 0 }
+    if first == 0 || last < first { fail wrong }
+    Target { path, first, last }
+}
+
+/// Copies the project into `to`, without its history and caches.
+fn copy_tree(from: str, to: str, skip: str, keep_store: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let open: Vec<str> = [""]
+    std.sys.Fs.make_dir_all(to)?
+    while !open.is_empty() {
+        let dir = open.pop() ?? ""
+        for e in std.sys.Fs.list(join_path(from, dir))? {
+            let path = join_path(dir, e.name)
+            if path == skip || (one_of(e.name, SKIPPED) && !(keep_store && e.name == ".blood")) { continue }
+            let source = "$from/$path"
+            let copy = "$to/$path"
+            match e.kind {
+                .Dir => {
+                    std.sys.Fs.make_dir_all(copy)?
+                    open.push(path)
+                }
+                .File => { let _ = std.sys.Fs.copy_file(source, copy)? }
+                .Symlink => std.sys.Fs.symlink(std.sys.Fs.read_link(source)?, copy)?
+                .Other => {}
+            }
+        }
+    }
+}

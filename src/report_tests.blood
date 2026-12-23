@@ -1,0 +1,64 @@
+namespace pathogen
+
+fn sample() -> Report fails { LexError, BadDirective } {
+    let s = Source.parse("a.blood", "namespace a\nfn f(a: u64) -> bool {\n    a < 5 // </script>\n}\n")?
+    let outcomes: Vec<Outcome> = []
+    let statuses = [Status.Killed, .NoCoverage, .Survived, .Timeout]
+    let all = s.mutants(0)?
+    for i in 0..all.len() {
+        let v = Verdict.plain(statuses[i % 4], "")
+        if v.status is .Survived { v.covered_by = ["t1", "t2", "t3", "t4"] }
+        if v.status is .Killed { v.killed_by = ["t1"] }
+        outcomes.push(Outcome { mutant: all[i].clone(), verdict: v })
+    }
+    Report { files: [s], outcomes, tests: ["t1"], thresholds: Thresholds {}, elapsed_ms: 1234 }
+}
+
+test "the text shows what was missed, as a change" {
+    let r = sample()?
+    assert r.outcomes.len() == 4
+    let text = r.text(false)
+    assert text.contains("Survived EqualityOperator a.blood:3:7\n-     a < 5 // </script>\n+     a <= 5 // </script>\nReached by t1, t2, t3 and 1 more\n")
+    assert text.contains("No coverage FunctionBody a.blood:2:23\n- fn f(a: u64) -> bool {\n-     a < 5 // </script>\n- }\n+ fn f(a: u64) -> bool {")
+    assert text.contains("File        Score   Killed  Timeout Survived   No cov   Errors  Ignored\nAll files   50.00        1        1        1        1        0        0\na.blood     50.00        1        1        1        1        0        0\n")
+    assert text.contains("4 mutants scored in 1.2 s") && !text.contains("\u{1b}")
+    assert r.text(true).contains("\u{1b}[31m  50.00\u{1b}[0m")
+}
+
+test "the json follows the report format" {
+    let text = sample()?.json()
+    assert text.contains(r#""schemaVersion":"2""#) && text.contains(r#""thresholds":{"high":80,"low":60}"#)
+    assert text.contains(r#""mutatorName":"EqualityOperator","replacement":"<=","location":{"start":{"line":3,"column":7},"end":{"line":3,"column":8}},"status":"Survived","coveredBy":["t1","t2","t3","t4"]}"#)
+    assert text.contains(r#""status":"Killed","killedBy":["t1"]}"#)
+}
+
+test "source code can't end the page's script" {
+    let page = sample()?.html()
+    assert page.contains("\\u003c/script>") && !page.contains("5 // </script>")
+    assert page.contains("mutation-test-report-app") && page.ends_with("</html>\n")
+}
+
+test "scores round down and need something to score" {
+    assert percent(.Some(8305)) == "83.05" && percent(.Some(10_000)) == "100.00" && percent(.None) == "n/a"
+    assert Tally { killed: 1, timeout: 1, survived: 1, errors: 5, ignored: 5 }.score() == .Some(6666)
+    assert Tally { errors: 1 }.score() is .None
+}
+
+test "the run passes from the break score up" {
+    let r = sample()?
+    r.thresholds.fail_below = 50
+    assert r.passes()
+    r.thresholds.fail_below = 51
+    assert !r.passes()
+}
+
+test "score colours" {
+    let t = Thresholds {}
+    assert score_colour(.Some(8000), t) is .Green && score_colour(.Some(7999), t) is .Yellow
+    assert score_colour(.Some(6000), t) is .Yellow && score_colour(.Some(5999), t) is .Red && score_colour(.None, t) is .Dim
+}
+
+test "long changes are cut short" {
+    assert marked("1\n2\n3\n4\n5\n6", "-") == "- 1\n- 2\n- 3\n- 4\n- 5\n- 6\n"
+    assert marked("1\n2\n3\n4\n5\n6\n7", "-") == "- 1\n- 2\n- 3\n- 4\n- 5\n- 6\n- ...\n"
+}

@@ -1,0 +1,181 @@
+/// Reports: text for people, and the mutation testing report format as JSON and HTML.
+///
+/// The format is https://github.com/stryker-mutator/mutation-testing-elements, so dashboards and
+/// editors that know Stryker know Pathogen.
+namespace pathogen
+
+pub const VERSION: str = "0.1.0"
+
+@derive(std.Json, Copy)
+struct Location { start: Position, end: Position }
+
+@derive(std.Json)
+struct MutantJson {
+    id: str
+    mutatorName: str
+    replacement: str
+    location: Location
+    status: str
+    @std.Json(omit_empty: true) statusReason: str
+    @std.Json(omit_empty: true) killedBy: Vec<str>
+    @std.Json(omit_empty: true) coveredBy: Vec<str>
+}
+
+@derive(std.Json)
+struct FileJson { language: str, source: str, mutants: Vec<MutantJson> }
+
+@derive(std.Json)
+struct TestJson { id: str, name: str }
+
+@derive(std.Json)
+struct TestFileJson { tests: Vec<TestJson> }
+
+@derive(std.Json, Copy)
+struct ThresholdsJson { high: u64, low: u64 }
+
+@derive(std.Json)
+struct FrameworkJson { name: str, version: str }
+
+@derive(std.Json)
+struct ReportJson {
+    schemaVersion: str
+    thresholds: ThresholdsJson
+    framework: FrameworkJson
+    files: Map<str, FileJson>
+    testFiles: Map<str, TestFileJson>
+}
+
+fn status_name(s: Status) -> str {
+    let shown = "$s"
+    shown["Status.".len()..shown.len()].clone()
+}
+
+/// The report as JSON, in version 2 of the mutation testing report format.
+pub fn Report.json(r: Report) -> str {
+    let files: Map<str, FileJson> = Map.new()
+    for f in r.files {
+        let mutants: Vec<MutantJson> = []
+        for o in r.outcomes {
+            if o.mutant.file != f.path { continue }
+            mutants.push(MutantJson {
+                id: "${o.mutant.id}"
+                mutatorName: o.mutant.edit.mutator.name()
+                replacement: o.mutant.edit.replacement.clone()
+                location: Location { start: o.mutant.from, end: o.mutant.to }
+                status: status_name(o.verdict.status)
+                statusReason: o.verdict.reason.clone()
+                killedBy: o.verdict.killed_by.clone()
+                coveredBy: o.verdict.covered_by.clone()
+            })
+        }
+        files.insert(f.path.clone(), FileJson { language: "blood", source: f.text.clone(), mutants })
+    }
+    let tests: Map<str, TestFileJson> = Map.new()
+    tests.insert("blood test", TestFileJson { tests: [TestJson { id: t.clone(), name: t.clone() } for t in r.tests] })
+    std.json.encode(ReportJson {
+        schemaVersion: "2"
+        thresholds: ThresholdsJson { high: r.thresholds.high, low: r.thresholds.low }
+        framework: FrameworkJson { name: "Pathogen", version: VERSION }
+        files
+        testFiles: tests
+    })
+}
+
+/// The report as one HTML page that needs no network.
+pub fn Report.html(r: Report) -> str {
+    // `<` can't appear in a script unescaped, or source code could end it.
+    let data = r.json().replace("<", "\\u003c")
+    let head = "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Pathogen report</title>\n<script>"
+    let middle = "</script>\n</head>\n<body>\n<mutation-test-report-app title-postfix=\"Pathogen\"></mutation-test-report-app>\n<script>document.querySelector(\"mutation-test-report-app\").report = "
+    "$head$ELEMENTS$middle$data;</script>\n</body>\n</html>\n"
+}
+
+@derive(Copy)
+enum Colour { Red, Green, Yellow, Dim, Bold }
+
+fn paint(text: str, c: Colour, on: bool) -> str {
+    if !on { return text.clone() }
+    let code = match c { .Red => "31", .Green => "32", .Yellow => "33", .Dim => "2", .Bold => "1" }
+    "\u{1b}[${code}m$text\u{1b}[0m"
+}
+
+/// `1 test`, `2 tests`.
+fn counted(n: u64, what: str) -> str { if n == 1 { "1 $what" } else { "$n ${what}s" } }
+
+const MOST_LINES: u64 = 6
+
+/// Lines of source with a mark in front, cut short if there are many.
+fn marked(text: str, mark: str) -> str {
+    let lines = text.split("\n")
+    let out = ""
+    for i in 0..lines.len() {
+        if i == MOST_LINES {
+            out.push("$mark ...\n")
+            break
+        }
+        out.push("$mark ${lines[i]}\n")
+    }
+    out
+}
+
+/// The changed lines before and after.
+fn difference(s: Source, m: Mutant, colour: bool) -> str {
+    let lo = s.lines[m.from.line - 1]
+    let hi = if m.to.line < s.lines.len() { s.lines[m.to.line] - 1 } else { s.text.len() }
+    let new = "${s.text[lo..m.edit.lo]}${m.edit.replacement}${s.text[m.edit.hi..hi]}"
+    let old = marked(s.text[lo..hi], "-")
+    "${paint(old, .Red, colour)}${paint(marked(new, "+"), .Green, colour)}"
+}
+
+fn score_colour(score: Option<u64>, t: Thresholds) -> Colour {
+    let .Some(n) = score else { return .Dim }
+    if n >= t.high * 100 { .Green } else if n >= t.low * 100 { .Yellow } else { .Red }
+}
+
+fn pad(text: str, width: u64, left: bool) -> str {
+    let out = if left { "" } else { text.clone() }
+    for _ in std.num.min(text.len(), width)..width { out.push(" ") }
+    if left { out.push(text) }
+    out
+}
+
+fn row(name: str, width: u64, t: Tally, limits: Thresholds, colour: bool) -> str {
+    let score = paint(pad(percent(t.score()), 7, true), score_colour(t.score(), limits), colour)
+    let counts = [t.killed, t.timeout, t.survived, t.no_coverage, t.errors, t.ignored]
+    let out = "${pad(name, width, false)} $score"
+    for n in counts { out.push(pad("$n", 9, true)) }
+    out.push("\n")
+    out
+}
+
+/// What people read: each mutant the tests missed, then a table.
+pub fn Report.text(r: Report, colour: bool) -> str {
+    let out = ""
+    for f in r.files {
+        for o in r.outcomes {
+            let m = o.mutant
+            if m.file != f.path || !(o.verdict.status is .Survived | .NoCoverage) { continue }
+            let what = if o.verdict.status is .Survived { "Survived" } else { "No coverage" }
+            out.push("${paint(what, .Bold, colour)} ${m.edit.mutator.name()} ${m.file}:${m.from.line}:${m.from.column}\n${difference(f, m, colour)}")
+            let by = o.verdict.covered_by
+            if by.len() > 0 {
+                let more = if by.len() > 3 { " and ${by.len() - 3} more" } else { "" }
+                let names = std.text.join([by[i].clone() for i in 0..std.num.min(by.len(), 3)], ", ")
+                out.push(paint("Reached by $names$more\n", .Dim, colour))
+            }
+            out.push("\n")
+        }
+    }
+    let width: u64 = 9
+    for f in r.files { width = std.num.max(width, f.path.len()) }
+    let head = "${pad("File", width, false)}   Score"
+    for h in ["Killed", "Timeout", "Survived", "No cov", "Errors", "Ignored"] { head.push(pad(h, 9, true)) }
+    out.push("${paint(head, .Bold, colour)}\n")
+    out.push(row("All files", width, r.tally(""), r.thresholds, colour))
+    for f in r.files {
+        let t = r.tally(f.path)
+        if t.valid() + t.errors + t.ignored > 0 { out.push(row(f.path, width, t, r.thresholds, colour)) }
+    }
+    out.push("\n${counted(r.tally("").valid(), "mutant")} scored in ${r.elapsed_ms / 1000}.${r.elapsed_ms / 100 % 10} s\n")
+    out
+}

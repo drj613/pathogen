@@ -1,0 +1,20 @@
+namespace pathogen
+
+test "the command line adds to the settings file and wins over it" {
+    let spec = cli.root("pathogen", "")
+    cli.Command.spec<Cli>(mut spec, cli.ROOT_CMD)
+    let args: Vec<str> = ["a.blood", "-j", "3", "-e", "x", "--exclude-mutator", "FunctionBody", "-m", "StringLiteral", "--break", "70", "-r", "json", "-t", "one", "-o", "out", "--blood", "b2", "--timeout", "4"]
+    let c = cli.Command.decode<Cli>(cli.matches(move spec, args)?, cli.ROOT_CMD)?
+    let got = c.over(Config { exclude: ["y"], mutate: ["z"], tests: ["two"] })
+    assert got.mutate == ["a.blood"] && got.workers == 3 && got.exclude == ["y", "x"] && got.exclude_mutators == ["FunctionBody"]
+    assert got.mutators == ["StringLiteral"] && got.thresholds.fail_below == 70 && got.reporters == ["json"] && got.tests == ["one"]
+    assert got.output == "out" && got.blood == "b2" && got.timeout == 4
+}
+
+test "settings stay when the command line says nothing" {
+    let spec = cli.root("pathogen", "")
+    cli.Command.spec<Cli>(mut spec, cli.ROOT_CMD)
+    let c = cli.Command.decode<Cli>(cli.matches(move spec, [])?, cli.ROOT_CMD)?
+    let got = c.over(Config { mutate: ["z"], workers: 5, timeout: 7, reporters: ["html"], output: "o", blood: "b" })
+    assert got.mutate == ["z"] && got.workers == 5 && got.timeout == 7 && got.reporters == ["html"] && got.output == "o" && got.blood == "b"
+}

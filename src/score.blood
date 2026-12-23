@@ -1,0 +1,56 @@
+/// Adds up outcomes.
+namespace pathogen
+
+@derive(Copy, Eq, Show, Default)
+pub struct Tally {
+    pub killed: u64 = 0
+    pub survived: u64 = 0
+    pub no_coverage: u64 = 0
+    pub timeout: u64 = 0
+    /// Mutants that didn't compile or gave no clear answer.
+    pub errors: u64 = 0
+    pub ignored: u64 = 0
+}
+
+pub fn Tally.add(mut t: Tally, s: Status) {
+    match s {
+        .Killed => t.killed += 1
+        .Survived => t.survived += 1
+        .NoCoverage => t.no_coverage += 1
+        .Timeout => t.timeout += 1
+        .CompileError | .RuntimeError => t.errors += 1
+        .Ignored => t.ignored += 1
+    }
+}
+
+/// Mutants the tests noticed.
+pub fn Tally.detected(t: Tally) -> u64 { t.killed + t.timeout }
+
+/// Mutants that count towards the score.
+pub fn Tally.valid(t: Tally) -> u64 { t.detected() + t.survived + t.no_coverage }
+
+/// The share of valid mutants the tests noticed, in hundredths of a percent and rounded down.
+/// `.None` if there are none.
+pub fn Tally.score(t: Tally) -> Option<u64> {
+    if t.valid() == 0 { .None } else { .Some(t.detected() * 10_000 / t.valid()) }
+}
+
+/// `8333` as `83.33`.
+fn percent(score: Option<u64>) -> str {
+    let .Some(n) = score else { return "n/a" }
+    let rest = n % 100
+    "${n / 100}.${if rest < 10 { "0" } else { "" }}$rest"
+}
+
+/// The tally of one file, or of all files for `""`.
+pub fn Report.tally(r: Report, file: str) -> Tally {
+    let t = Tally {}
+    for o in r.outcomes { if file.is_empty() || o.mutant.file == file { t.add(o.verdict.status) } }
+    t
+}
+
+/// Whether the score is at least the `break` threshold. A run with nothing to score passes.
+pub fn Report.passes(r: Report) -> bool {
+    let .Some(n) = r.tally("").score() else { return true }
+    n >= r.thresholds.fail_below * 100
+}

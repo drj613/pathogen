@@ -1,0 +1,119 @@
+namespace pathogen
+
+/// Stands in for `blood`: the test `t` reaches everything and fails once `+` is gone from a.blood,
+/// and `check` refuses a string for `zero`.
+const FAKE: str = r#"#!/bin/sh
+cone=$(cksum < a.blood)
+stop=Complete
+grep -q "a + b" a.blood || stop=Failed
+grep -q "broken" a.blood && exit 3
+case $1 in
+check) echo '{"ok":true}' ;;
+test) echo "{\"choices\":[{\"name\":\"t\",\"cone\":\"$cone\",\"refusal\":\"\",\"observation\":{\"stop\":\"$stop\",\"detail\":\"\"}}],\"refusals\":[]}" ;;
+esac
+"#
+
+const CODE: str = "namespace a\nfn add(a: u64, b: u64) -> u64 {\n    let on = true\n    a + b\n}\n"
+
+fn project(root: str, code: str) -> Config needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    put(root, "package.blood", "Package { name: \"a\" }")?
+    put(root, "a.blood", code)?
+    put(root, "b.blood", "namespace a\nfn no() -> bool { false }\n")?
+    put(root, "blood.sh", FAKE)?
+    let cmd = std.sys.command("chmod")
+    for a in ["+x", "$root/blood.sh"] { std.sys.arg(mut cmd, a) }
+    let _ = std.sys.Process.run_status(cmd)?
+    Config { blood: "$root/blood.sh", workers: 2 }
+}
+
+test "every mutant gets its own verdict, and the project stays as it was" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c = project(root, CODE)?
+        c.mutate = ["a.blood"]
+        let r = run(root, c, false)?
+        let seen = ["${o.mutant.edit.mutator.name()} ${status_name(o.verdict.status)}" for o in r.outcomes]
+        assert seen == ["FunctionBody Killed", "FunctionBody Killed", "BooleanLiteral Survived", "ArithmeticOperator Killed"]
+        assert r.tests == ["t"] && r.tally("").score() == .Some(7500)
+        assert std.sys.Fs.read_text("$root/a.blood")? == CODE
+        assert std.sys.Fs.list(root)?.len() == 4
+    }
+}
+
+test "a comment keeps a mutant from being tested" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c = project(root, CODE.replace("    let on", "    // pathogen disable next-line: unused\n    let on"))?
+        c.mutate = ["a.blood:4"]
+        let r = run(root, c, false)?
+        assert r.outcomes.len() == 1 && r.outcomes[0].verdict == Verdict { status: .Ignored, killed_by: [], covered_by: [], reason: "unused" }
+        assert r.tally("").score() is .None && r.passes()
+    }
+}
+
+fn plan_error(root: str, c: Config) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        let _ = plan(root, c)?
+        ""
+    } catch {
+        Problem { message } => message.clone()
+        _ => ?
+    }
+}
+
+test "settings choose the files, lines and mutators" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c = project(root, CODE)?
+        let all = plan(root, c)?
+        assert all.files.len() == 2 && all.mutants.len() == 6
+        for i in 0..all.mutants.len() { assert all.mutants[i].id == i }
+        c.exclude = ["./a.blood"]
+        assert plan(root, c)?.files.len() == 1
+        c.exclude = []
+        c.mutate = ["a.blood:4-9"]
+        assert plan(root, c)?.mutants.len() == 1
+        c.mutate = ["a.blood:1-2"]
+        assert plan(root, c)?.mutants.len() == 2
+        c.mutators = ["BooleanLiteral"]
+        c.mutate = []
+        assert plan(root, c)?.mutants.len() == 2
+        c.mutate = ["c.blood"]
+        assert plan_error(root, c)?.contains("c.blood")
+    }
+}
+
+test "code that can't be read is a problem with a place" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c = project(root, "namespace a\n// pathogen disable Nope\n")?
+        assert plan_error(root, c)?.contains("a.blood:2: ")
+        std.sys.write_text("$root/a.blood", "fn a() { \"")?
+        assert plan_error(root, c)?.starts_with("a.blood: ")
+    }
+}
+
+test "a compiler that gives no answer stops the run" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c = project(root, "$CODE// broken\n")?
+        let said = try {
+            let _ = run(root, c, false)?
+            ""
+        } catch {
+            Problem { message } => message.clone()
+            _ => ?
+        }
+        assert said.contains("no answer")
+    }
+}

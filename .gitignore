@@ -6,3 +6,5 @@
 *.exp
 *.o
 *.obj
+pathogen-report/
+/pathogen

@@ -1,0 +1,113 @@
+/// The command line.
+namespace pathogen
+
+const ABOUT: str = "Mutation testing for Blood: changes your code and checks that a test notices"
+
+@derive(cli.Command)
+struct Cli {
+    @cli.Command(positional: true, value_name: "TARGET", help: "files, folders or lines (src/a.blood:10-20) to mutate; default: the current folder") targets: Vec<str>,
+    @cli.Command(short: "l", help: "print the mutants without testing them") list: bool,
+    @cli.Command(short: "j", value_name: "N", help: "mutants to test at once") workers: Option<u64>,
+    @cli.Command(short: "t", long: "test", value_name: "TEST", help: "a target for `blood test` (repeatable); default: every test") tests: Vec<str>,
+    @cli.Command(short: "e", value_name: "PATH", help: "a file or folder to leave alone (repeatable)") exclude: Vec<str>,
+    @cli.Command(short: "m", long: "mutator", value_name: "NAME", help: "use only this mutator (repeatable)") mutators: Vec<str>,
+    @cli.Command(long: "exclude-mutator", value_name: "NAME", help: "leave this mutator out (repeatable)") exclude_mutators: Vec<str>,
+    @cli.Command(value_name: "SECONDS", help: "how long one test may take; default: 10") timeout: Option<u64>,
+    @cli.Command(short: "r", long: "reporter", value_name: "NAME", help: "text, json or html (repeatable); default: text") reporters: Vec<str>,
+    @cli.Command(short: "o", value_name: "FOLDER", help: "where the json and html reports go; default: pathogen-report") output: Option<str>,
+    @cli.Command(long: "break", value_name: "PERCENT", help: "exit with 1 if the score is lower than this") fail_below: Option<u64>,
+    @cli.Command(value_name: "FILE", help: "the settings file; default: pathogen.json") config: Option<str>,
+    @cli.Command(value_name: "PROGRAM", help: "the Blood compiler to use; default: blood") blood: Option<str>,
+    @cli.Command(short: "q", help: "don't show progress") quiet: bool,
+}
+
+/// What the command line asks for on top of the settings file.
+fn Cli.over(c: Cli, move base: Config) -> Config {
+    let out = move base
+    if !c.targets.is_empty() { out.mutate = c.targets.clone() }
+    if !c.tests.is_empty() { out.tests = c.tests.clone() }
+    if !c.mutators.is_empty() { out.mutators = c.mutators.clone() }
+    if !c.reporters.is_empty() { out.reporters = c.reporters.clone() }
+    for e in c.exclude { out.exclude.push(e.clone()) }
+    for m in c.exclude_mutators { out.exclude_mutators.push(m.clone()) }
+    out.workers = c.workers ?? out.workers
+    out.timeout = c.timeout ?? out.timeout
+    out.thresholds.fail_below = c.fail_below ?? out.thresholds.fail_below
+    if c.output is .Some(o) { out.output = o.clone() }
+    if c.blood is .Some(b) { out.blood = b.clone() }
+    out
+}
+
+fn list_text(p: Plan) -> str {
+    let out = ""
+    for m in p.mutants {
+        let note = if m.ignored is .Some(why) { if why.is_empty() { " (ignored)" } else { " (ignored: $why)" } } else { "" }
+        out.push("${m.file}:${m.from.line}:${m.from.column} ${m.edit.mutator.name()} ${first_line(m.original)} -> ${if m.edit.replacement.trim().is_empty() { "(nothing)" } else { m.edit.replacement.trim() }}$note\n")
+    }
+    out.push("${counted(p.mutants.len(), "mutant")} in ${counted(p.files.len(), "file")}\n")
+    out
+}
+
+fn act(c: Cli) -> u8
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }
+    fails { Problem, std.sys.IoError }
+{
+    if c.config is .Some(path) { if !exists(path) { fail Problem { message: "$path: not found" } } }
+    let config = c.over(Config.read(c.config ?? CONFIG_FILE)?)
+    let start = std.sys.Fs.resolve(".")?
+    if c.list {
+        std.sys.Stdio.write_out(list_text(plan(start, config)?))?
+        return 0
+    }
+    let r = run(start, config, !c.quiet)?
+    for name in config.reporters {
+        if name == "text" {
+            let colour = std.sys.Stdio.is_tty(1) && std.sys.Env.var_non_empty("NO_COLOR") is .None
+            std.sys.Stdio.write_out(r.text(colour))?
+        } else {
+            std.sys.Fs.make_dir_all(config.output)?
+            let path = "${config.output}/mutation.$name"
+            std.sys.write_text(path, if name == "json" { r.json() } else { r.html() })?
+            std.sys.Stdio.eprintln("Wrote $path")
+        }
+    }
+    if r.passes() { return 0 }
+    std.sys.Stdio.eprintln("The score is ${percent(r.tally("").score())}, below ${config.thresholds.fail_below}")
+    1
+}
+
+/// Prints to stdout. If nobody reads it, that's fine.
+fn say(text: str) needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out("${text.trim()}\n")? } catch { std.sys.IoError { .. } => {} }
+}
+
+/// 0 if all is well, 1 if the score is below `break`, 2 if the run couldn't be done.
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        try {
+            let spec = cli.root("pathogen", ABOUT.clone())
+            cli.Command.spec<Cli>(mut spec, cli.ROOT_CMD)
+            let full = cli.with_version(move spec, "pathogen $VERSION")
+            act(cli.Command.decode<Cli>(cli.matches(full, std.os.args())?, cli.ROOT_CMD)?)?
+        } catch {
+            cli.Usage { kind, message, .. } => match kind {
+                .Error { .. } => {
+                    std.sys.Stdio.eprintln(message)
+                    2
+                }
+                _ => {
+                    say(message)
+                    0
+                }
+            }
+            Problem { message } => {
+                std.sys.Stdio.eprintln("pathogen: $message")
+                2
+            }
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("pathogen: $path: $kind")
+                2
+            }
+        }
+    }
+}

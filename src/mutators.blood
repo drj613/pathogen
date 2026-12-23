@@ -202,13 +202,13 @@ fn plain_values(returns: str) -> Vec<str> {
     []
 }
 
-struct Plan { edits: Vec<Edit> }
+struct Edits { edits: Vec<Edit> }
 
-fn Plan.token(mut p: Plan, s: Source, mutator: Mutator, i: u64, to: str) {
+fn Edits.token(mut p: Edits, s: Source, mutator: Mutator, i: u64, to: str) {
     p.edits.push(Edit { mutator, lo: s.tokens[i].lo, hi: s.tokens[i].hi, replacement: to.clone() })
 }
 
-fn plan_function(mut p: Plan, s: Source, f: Function) {
+fn plan_function(mut p: Edits, s: Source, f: Function) {
     if f.name == "main" { return }
     let lo = s.tokens[f.open].hi
     let hi = s.tokens[f.close].lo
@@ -219,7 +219,7 @@ fn plan_function(mut p: Plan, s: Source, f: Function) {
     }
 }
 
-fn plan_word(mut p: Plan, s: Source, i: u64, r: Region) {
+fn plan_word(mut p: Edits, s: Source, i: u64, r: Region) {
     let w = s.word(i)
     let called = i > r.lo && s.word(i - 1) == "." && s.word(i + 1) == "("
     for (a, b) in METHODS {
@@ -241,7 +241,7 @@ fn plan_word(mut p: Plan, s: Source, i: u64, r: Region) {
     if w == "true" || w == "false" { p.token(s, .BooleanLiteral, i, if w == "true" { "false" } else { "true" }) }
 }
 
-fn plan_punct(mut p: Plan, s: Source, i: u64, r: Region, in_for: bool) {
+fn plan_punct(mut p: Edits, s: Source, i: u64, r: Region, in_for: bool) {
     let w = s.word(i)
     let next = if i + 1 < r.hi { s.tokens[i + 1].lo } else { s.tokens[i].hi }
     if w == "??" {
@@ -283,7 +283,7 @@ fn plan_punct(mut p: Plan, s: Source, i: u64, r: Region, in_for: bool) {
 /// Every change Pathogen would make to this file, in source order.
 pub fn Source.edits(s: Source) -> Vec<Edit> {
     let items = Items.of(s)
-    let p = Plan { edits: [] }
+    let p = Edits { edits: [] }
     for f in items.functions { plan_function(mut p, s, f) }
     for r in items.regions {
         let i = r.lo

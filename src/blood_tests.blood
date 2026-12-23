@@ -1,0 +1,76 @@
+namespace pathogen
+
+fn seen(name: str, cone: str, stop: str) -> Choice {
+    Choice { name: name.clone(), cone: cone.clone(), observation: if stop == "" { .None } else { .Some(Observation { stop: stop.clone(), detail: "why\nmore" }) } }
+}
+
+fn base() -> Baseline fails { Problem } {
+    Baseline.of(TestRun { choices: [seen("a", "1", "Complete"), seen("b", "2", "Complete")] })?
+}
+
+fn verdict(choices: Vec<Choice>) -> Verdict fails { Problem, NotFound } {
+    let .Some(v) = judge(base()?, TestRun { choices: choices.clone() }) else { fail NotFound {} }
+    v
+}
+
+test "a failing test that reaches the change kills it" {
+    let v = verdict([seen("a", "9", "Failed"), seen("b", "2", "Complete")])?
+    assert v == Verdict { status: .Killed, killed_by: ["a"], covered_by: ["a"], reason: "why" }
+    assert verdict([seen("a", "9", "Crash")])?.status is .Killed
+}
+
+test "a failure in a test that can't reach the change doesn't count" {
+    assert verdict([seen("a", "9", "Complete"), seen("b", "2", "Failed")])?.status is .Survived
+}
+
+test "nothing reached and nothing failed" {
+    assert verdict([seen("a", "9", "Complete"), seen("b", "2", "Complete")])?.covered_by == ["a"]
+    assert verdict([seen("a", "1", "Complete"), seen("b", "2", "Complete")])?.status is .NoCoverage
+}
+
+test "a slow test counts, unless another one failed" {
+    assert verdict([seen("a", "9", "Timeout")])?.status is .Timeout
+    assert verdict([seen("a", "9", "Timeout"), seen("b", "8", "Failed")])?.killed_by == ["b"]
+}
+
+test "a refused test means the change doesn't compile" {
+    let c = seen("a", "9", "")
+    c.refusal = "[check] no\nmore"
+    assert verdict([seen("b", "8", "Failed"), c])? == Verdict { status: .CompileError, killed_by: [], covered_by: [], reason: "[check] no" }
+    let .Some(v) = judge(base()?, TestRun { refusals: [Refusal { why: "syntax" }] }) else { fail NotFound {} }
+    assert v.status is .CompileError && v.reason == "syntax"
+}
+
+test "an answer the runner can't give is no verdict on the tests" {
+    assert verdict([seen("a", "9", "Drift")])?.status is .RuntimeError
+}
+
+test "a run that stopped before it reached the right test can't tell" {
+    assert judge(base()?, TestRun { choices: [seen("a", "9", ""), seen("b", "2", "Failed")] }) is .None
+}
+
+fn baseline_error(run: TestRun) -> str {
+    try {
+        let _ = Baseline.of(run)?
+        ""
+    } catch { Problem { message } => message.clone() }
+}
+
+test "the tests have to pass before anything is changed" {
+    assert baseline_error(TestRun { choices: [seen("a", "1", "Complete")] }) == ""
+    assert baseline_error(TestRun {}).contains("no tests")
+    assert baseline_error(TestRun { refusals: [Refusal { why: "no matching tests" }] }).contains("no tests")
+    assert baseline_error(TestRun { choices: [seen("a", "1", "Failed")] }).contains("a: failed")
+    assert baseline_error(TestRun { choices: [seen("a", "1", "Timeout")] }).contains("--timeout")
+    assert baseline_error(TestRun { refusals: [Refusal { why: "oops" }] }).contains("oops")
+}
+
+test "only the last lines of a long message are kept" {
+    assert last_lines("1\n2\n3\n4\n5\n6\n", "x") == "2\n3\n4\n5\n6"
+    assert last_lines(" ", "x\n") == "x"
+}
+
+test "the fields of a real answer are found" {
+    let run = std.json.decode<TestRun>(r#"{"ok":true,"choices":[{"name":"a","cone":"1","tier":"Pure","refusal":"","observation":{"stop":"Complete","ran":1,"detail":""}},{"name":"b","cone":"2","observation":null}],"refusals":[]}"#)?
+    assert run.choices.len() == 2 && run.choices[0].cone == "1" && run.choices[1].observation is .None
+}

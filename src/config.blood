@@ -1,0 +1,89 @@
+/// Settings, from `pathogen.json` and the command line.
+namespace pathogen
+
+pub const CONFIG_FILE: str = "pathogen.json"
+
+/// `pathogen.json`. The file and everything in it may be left out.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true, rename_all: "camelCase")
+pub struct Config {
+    /// What to mutate: files, folders, or lines of a file as in `src/a.blood:10-20`. None means
+    /// all code in the current folder.
+    pub mutate: Vec<str> = []
+    /// Files and folders to leave alone.
+    pub exclude: Vec<str> = []
+    /// Use only these mutators. None means all of them.
+    pub mutators: Vec<str> = []
+    /// Mutators to leave out.
+    pub exclude_mutators: Vec<str> = []
+    /// The tests to run, as given to `blood test`. None means all of them.
+    pub tests: Vec<str> = []
+    /// How many mutants to test at once. 0 picks a number that fits the machine.
+    pub workers: u64 = 0
+    /// Seconds one test may take.
+    pub timeout: u64 = 10
+    pub thresholds: Thresholds = Thresholds {}
+    /// `text`, `json` and `html`.
+    pub reporters: Vec<str> = ["text"]
+    /// Where the `json` and `html` reports go.
+    pub output: str = "pathogen-report"
+    /// The Blood compiler to use.
+    pub blood: str = "blood"
+}
+
+/// Scores in percent. `high` and `low` only pick colours. Below `break` the run fails.
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(deny_unknown_fields: true)
+pub struct Thresholds {
+    pub high: u64 = 80
+    pub low: u64 = 60
+    @std.Json(rename: "break") pub fail_below: u64 = 0
+}
+
+/// Something the person running Pathogen has to fix.
+@derive(Eq, Show)
+pub struct Problem { pub message: str }
+
+/// Reads settings. A file that isn't there means the defaults.
+pub fn Config.read(path: str) -> Config needs { std.sys.Fs } fails { Problem } {
+    try {
+        if !std.sys.Fs.exists(path)? { return Config {} }
+        std.json.decode<Config>(std.sys.Fs.read_text(path)?)?
+    } catch {
+        std.json.Bad { field, .. } => {
+            let name = field ?? ""
+            let what = if name.is_empty() { "it isn't valid JSON of the right shape" } else { "`$name` is unknown or of the wrong kind" }
+            fail Problem { message: "$path: $what" }
+        }
+        std.sys.IoError { kind, .. } => fail Problem { message: "$path: $kind" }
+        std.Malformed { .. } => fail Problem { message: "$path isn't UTF-8 text" }
+    }
+}
+
+/// Refuses settings that can't work, before any time is spent on them.
+pub fn Config.validate(c: Config) fails { Problem } {
+    for name in c.mutators { let _ = known(name)? }
+    for name in c.exclude_mutators { let _ = known(name)? }
+    for r in c.reporters {
+        if !one_of(r, ["text", "json", "html"]) { fail Problem { message: "there is no reporter called `$r`: use text, json or html" } }
+    }
+    if c.timeout == 0 { fail Problem { message: "`timeout` has to be at least 1 second" } }
+    let t = c.thresholds
+    if t.high > 100 || t.low > t.high || t.fail_below > 100 { fail Problem { message: "thresholds are percentages, and `low` can't be above `high`" } }
+}
+
+fn known(name: str) -> Mutator fails { Problem } {
+    let .Some(m) = Mutator.named(name) else {
+        let names = std.text.join([m.name() for m in MUTATORS], ", ")
+        fail Problem { message: "there is no mutator called `$name`. These exist: $names" }
+    }
+    m
+}
+
+/// Whether the settings leave this mutator in.
+pub fn Config.uses(c: Config, m: Mutator) -> bool {
+    for name in c.exclude_mutators { if std.text.eq_ignore_ascii_case(name, m.name()) { return false } }
+    if c.mutators.is_empty() { return true }
+    for name in c.mutators { if std.text.eq_ignore_ascii_case(name, m.name()) { return true } }
+    false
+}

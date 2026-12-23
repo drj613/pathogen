@@ -1,0 +1,182 @@
+/// A whole run: plan the mutants, test them on copies of the project, collect what happened.
+namespace pathogen
+
+/// The files of a run and what could be changed in them.
+pub struct Plan {
+    pub project: Project
+    pub files: Vec<Source>
+    pub mutants: Vec<Mutant>
+}
+
+/// A mutant and what became of it.
+pub struct Outcome { pub mutant: Mutant, pub verdict: Verdict }
+
+pub struct Report {
+    pub files: Vec<Source>
+    /// In the order of `files`, and by place in each.
+    pub outcomes: Vec<Outcome>
+    /// Every test of the project.
+    pub tests: Vec<str>
+    pub thresholds: Thresholds
+    pub elapsed_ms: u64
+}
+
+/// Finds everything that could be changed. `start` is an absolute path in the project.
+pub fn plan(start: str, config: Config) -> Plan needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    config.validate()?
+    let project = Project.find(start)?
+    let wanted = [target(t, project.start)? for t in config.mutate]
+    if wanted.is_empty() { wanted.push(Target { path: project.start.clone(), first: 1, last: std.u64.MAX }) }
+    let left_out = [join_path(project.start, std.path.normalize(e)) for e in config.exclude]
+    let files: Vec<Source> = []
+    let mutants: Vec<Mutant> = []
+    let used: Set<str> = Set.new()
+    for path in project.sources()? {
+        if left_out.any({ e => is_in(path, e) }) { continue }
+        let here = [t.clone() for t in wanted if is_in(path, t.path)]
+        if here.is_empty() { continue }
+        for t in here { let _ = used.insert(t.path.clone()) }
+        let text = std.sys.Fs.read_text("${project.root}/$path") ?? ""
+        let found = try {
+            let s = Source.parse(path, text)?
+            let all = s.mutants(0)?
+            files.push(s)
+            all
+        } catch {
+            LexError { at, message } => fail Problem { message: "$path: $message (byte $at)" }
+            BadDirective { line, message } => fail Problem { message: "$path:$line: $message" }
+        }
+        for m in found {
+            if !config.uses(m.edit.mutator) || !here.any({ t => m.from.line >= t.first && m.from.line <= t.last }) { continue }
+            let kept = m.clone()
+            kept.id = mutants.len()
+            mutants.push(kept)
+        }
+    }
+    for t in config.mutate {
+        let path = target(t, project.start)?.path
+        if !used.contains(path) { fail Problem { message: "`$t` names no code that can be mutated" } }
+    }
+    Plan { project, files, mutants }
+}
+
+/// Which mutant to test next, and what stopped the run if something did.
+struct Queue { next: u64, done: u64, problem: str }
+
+/// Lets no worker take another mutant.
+fn Queue.stop(mut q: Queue, why: str, end: u64) {
+    q.problem = why.clone()
+    q.next = end
+}
+
+/// How many mutants to test at once when nobody says: one for each core. The limit is there for
+/// the disk, as every worker has a copy of the project.
+fn default_workers(width: u64) -> u64 { std.num.clamp(width, 1, 8) }
+
+/// Tests every mutant. With `progress`, says on stderr how far along it is.
+///
+/// The project itself is only read. All changes are made to copies in a temporary folder.
+pub fn run(start: str, config: Config, progress: bool) -> Report
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }
+    fails { Problem, std.sys.IoError }
+{
+    let began = std.sys.Clock.now()
+    let p = plan(start, config)?
+    let todo = [m.id for m in p.mutants if m.ignored is .None]
+    let tool = Tool { blood: config.blood.clone(), tests: config.tests.clone(), timeout: config.timeout }
+    let temp = std.r#test.TempDir.with_prefix("pathogen-")?
+    defer std.r#test.TempDir.close_quiet(move temp)
+    let skip = join_path(p.project.start, std.path.normalize(config.output))
+    let first = temp.join("0")?
+    copy_tree(p.project.root, first, skip, false)?
+    let here = join_path(first, p.project.start)
+    if progress { std.sys.Stdio.eprintln("Running the tests without changes") }
+    let baseline = Baseline.of(tool.test(here, false)?)?
+    if !tool.compiles(here)? { fail Problem { message: "`${config.blood} check` finds mistakes in the project as it is" } }
+    let wanted = if config.workers > 0 { config.workers } else { default_workers(std.tasks.Tasks.width()) }
+    let workers = std.num.clamp(std.num.min(wanted, todo.len()), 1, 64)
+    // The copies share what the first run compiled.
+    for i in 1..workers { copy_tree(first, temp.join("$i")?, "", true)? }
+    if progress { std.sys.Stdio.eprintln("${counted(baseline.names.len(), "test")} passed. Testing ${counted(todo.len(), "mutant")}, $workers at a time") }
+
+    let queue = std.sync.Mutex.new(Queue { next: 0, done: 0, problem: "" })
+    let base = temp.path().clone()
+    // How often to say how far along it is, 0 for never.
+    let step = if progress { todo.len() / 10 + 1 } else { 0 }
+    let parts = std.tasks.run_workers(workers) { w => work(p, todo, tool, baseline, queue, "$base/$w", step) }
+    let end = std.sync.Mutex.into_inner(move queue)
+    if !end.problem.is_empty() { fail Problem { message: end.problem } }
+
+    let verdicts: Map<u64, Verdict> = Map.new()
+    for part in parts { for (id, v) in part { verdicts.insert(id, v.clone()) } }
+    let outcomes: Vec<Outcome> = []
+    for m in p.mutants {
+        let verdict = verdicts.get(m.id) ?? Verdict.plain(.Ignored, m.ignored.clone() ?? "")
+        outcomes.push(Outcome { mutant: m.clone(), verdict })
+    }
+    Report {
+        files: p.files.clone()
+        outcomes
+        tests: baseline.names.clone()
+        thresholds: config.thresholds
+        elapsed_ms: (std.sys.Clock.now() - began) / 1_000_000
+    }
+}
+
+/// Tests mutants in one copy of the project until none are left.
+fn work(p: Plan, todo: Vec<u64>, tool: Tool, baseline: Baseline, queue: std.sync.Mutex<Queue>, copy: str, step: u64) -> Vec<(u64, Verdict)>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio }
+{
+    let done: Vec<(u64, Verdict)> = []
+    loop {
+        let at = queue.with { mut q =>
+            q.next += 1
+            q.next - 1
+        }
+        if at >= todo.len() { return done }
+        let id = todo[at]
+        let answer = try { Result<Verdict, str>.Ok { value: test_one(p, tool, baseline, copy, p.mutants[id])? } } catch {
+            Problem { message } => Result<Verdict, str>.Err { error: message.clone() }
+            std.sys.IoError { path, kind } => Result<Verdict, str>.Err { error: "$path: $kind" }
+        }
+        match answer {
+            .Ok { value } => done.push((id, value.clone()))
+            .Err { error } => {
+                queue.with<Queue, ()> { mut q => q.stop(error, todo.len()) }
+                return done
+            }
+        }
+        let count = queue.with { mut q =>
+            q.done += 1
+            q.done
+        }
+        if step > 0 && (count % step == 0 || count == todo.len()) { std.sys.Stdio.eprintln("  $count of ${todo.len()}") }
+    }
+}
+
+/// Puts one mutant into a copy of the project, tests it, and takes it out again. A failure ends the
+/// whole run, so no other mutant meets a copy that wasn't put right.
+fn test_one(p: Plan, tool: Tool, baseline: Baseline, copy: str, m: Mutant) -> Verdict
+    needs { std.sys.Fs, std.sys.Process }
+    fails { Problem, std.sys.IoError }
+{
+    let path = "$copy/${m.file}"
+    let source = ""
+    for f in p.files { if f.path == m.file { source = f.text.clone() } }
+    std.sys.write_text(path, apply(source, m.edit))?
+    let v = try_tests(tool, baseline, join_path(copy, p.project.start))?
+    std.sys.write_text(path, source)?
+    v
+}
+
+fn try_tests(tool: Tool, baseline: Baseline, here: str) -> Verdict needs { std.sys.Process } fails { Problem, std.sys.IoError } {
+    let first = try { judge(baseline, tool.test(here, true)?) } catch {
+        std.sys.IoError { kind: .TimedOut, .. } => return Verdict.plain(.Timeout, "`blood test` never ended")
+        _ => ?
+    }
+    // Stopping at the first failure is quicker, but that failure may have nothing to do with the mutant.
+    let v = first ?? (judge(baseline, tool.test(here, false)?) ?? Verdict.plain(.RuntimeError, "some tests never ran"))
+    // `blood test` doesn't compile code that no test reaches.
+    if v.status is .NoCoverage && !tool.compiles(here)? { return Verdict.plain(.CompileError, "") }
+    v
+}

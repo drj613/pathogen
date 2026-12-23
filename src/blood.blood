@@ -1,0 +1,158 @@
+/// Runs `blood test` and `blood check`, and works out what they say about a mutant.
+namespace pathogen
+
+/// The parts of `blood test --json` that matter here.
+@derive(std.Json)
+struct TestRun {
+    choices: Vec<Choice> = []
+    refusals: Vec<Refusal> = []
+}
+
+/// One test. Its `cone` is a hash of all the code it can reach.
+@derive(std.Json)
+struct Choice {
+    name: str
+    cone: str = ""
+    /// Why the test can't run, if its code doesn't compile.
+    refusal: str = ""
+    /// Missing if the test didn't run.
+    observation: Option<Observation>
+}
+
+@derive(std.Json)
+struct Observation { stop: str, detail: str = "" }
+
+@derive(std.Json)
+struct Refusal { why: str = "" }
+
+@derive(std.Json, Copy)
+struct CheckRun { ok: bool = false }
+
+/// What became of a mutant. The names are those of the mutation testing report format.
+@derive(Copy, Eq, Show)
+pub enum Status {
+    /// A test failed, as it should.
+    Killed
+    /// Tests reach the change, and all of them passed.
+    Survived
+    /// No test reaches the change.
+    NoCoverage
+    /// A test ran too long, which counts as noticing the change.
+    Timeout
+    /// The change isn't valid Blood. It doesn't count.
+    CompileError
+    /// The test runner gave no clear answer. It doesn't count.
+    RuntimeError
+    /// Left out by a comment.
+    Ignored
+}
+
+@derive(Eq, Show)
+pub struct Verdict {
+    pub status: Status
+    /// The tests that failed.
+    pub killed_by: Vec<str>
+    /// The tests that reach the change.
+    pub covered_by: Vec<str>
+    pub reason: str
+}
+
+/// A test and the hash of the code it reaches when nothing is changed.
+struct Baseline { cones: Map<str, str>, names: Vec<str> }
+
+/// How to call the compiler.
+struct Tool { blood: str, tests: Vec<str>, timeout: u64 }
+
+/// No run may take longer than this. Tests have a limit of their own, so this is for the rest.
+const LONGEST_RUN_NS: u64 = 900_000_000_000
+
+fn Tool.command(t: Tool, dir: str, verb: str) -> std.sys.Command {
+    let cmd = std.sys.command(t.blood)
+    std.sys.in_dir(mut cmd, dir)
+    std.sys.arg(mut cmd, verb)
+    std.sys.arg(mut cmd, "--json")
+    cmd.timeout_ns = LONGEST_RUN_NS
+    cmd
+}
+
+/// Runs the tests in `dir`. With `stop_early`, the first failure ends the run.
+fn Tool.test(t: Tool, dir: str, stop_early: bool) -> TestRun needs { std.sys.Process } fails { std.sys.IoError, Problem } {
+    let cmd = t.command(dir, "test")
+    for a in ["--timeout", "${t.timeout}"] { std.sys.arg(mut cmd, a) }
+    if stop_early { std.sys.arg(mut cmd, "--fail-fast") }
+    for a in t.tests { std.sys.arg(mut cmd, a) }
+    let out = std.sys.Process.run_status(cmd)?
+    try { std.json.decode<TestRun>(out.stdout)? } catch {
+        std.json.Bad { .. } => fail Problem { message: "`${t.blood} test --json` gave no answer Pathogen can read. ${last_lines(out.stderr, out.stdout)}" }
+    }
+}
+
+/// Whether all of the project compiles, tested or not.
+fn Tool.compiles(t: Tool, dir: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    let out = std.sys.Process.run_status(t.command(dir, "check"))?
+    try { std.json.decode<CheckRun>(out.stdout)?.ok } catch { std.json.Bad { .. } => out.status is .Code { code: 0 } }
+}
+
+fn last_lines(first: str, second: str) -> str {
+    let text = if first.trim().is_empty() { second.trim().clone() } else { first.trim().clone() }
+    let lines = text.split("\n")
+    let from = if lines.len() > 5 { lines.len() - 5 } else { 0 }
+    std.text.join([lines[i].clone() for i in from..lines.len()], "\n")
+}
+
+/// The run without changes. Every test has to pass, or a failure would say nothing about a mutant.
+fn Baseline.of(run: TestRun) -> Baseline fails { Problem } {
+    if run.choices.is_empty() && !run.refusals.any({ r => r.why != "no matching tests" }) { fail Problem { message: "there are no tests to run" } }
+    if run.refusals.len() > 0 { fail Problem { message: "the project doesn't compile as it is:\n${run.refusals[0].why}" } }
+    let bad: Vec<str> = []
+    let cones: Map<str, str> = Map.new()
+    for c in run.choices {
+        cones.insert(c.name.clone(), c.cone.clone())
+        let stop = if c.observation is .Some(o) { o.stop.clone() } else { "" }
+        if !c.refusal.is_empty() { bad.push("${c.name}: ${c.refusal}") } else if stop == "Timeout" { bad.push("${c.name}: ran out of time (see --timeout)") } else if stop != "Complete" { bad.push("${c.name}: failed") }
+    }
+    if bad.len() > 0 { fail Problem { message: "tests have to pass before anything is changed, and these don't:\n  ${std.text.join(bad, "\n  ")}" } }
+    Baseline { cones, names: [c.name.clone() for c in run.choices] }
+}
+
+/// Reads a run with a mutant in place. `.None` if it stopped before it could tell.
+///
+/// Only tests that reach the change count. Others run again when they use the outside world, and
+/// a failure there has nothing to do with the mutant.
+fn judge(b: Baseline, run: TestRun) -> Option<Verdict> {
+    let killed_by: Vec<str> = []
+    let covered_by: Vec<str> = []
+    let reason = ""
+    let late = false
+    let unclear = false
+    let waiting = false
+    if run.refusals.len() > 0 { return .Some(Verdict.plain(.CompileError, first_line(run.refusals[0].why))) }
+    for c in run.choices {
+        if !c.refusal.is_empty() { return .Some(Verdict.plain(.CompileError, first_line(c.refusal))) }
+        if (b.cones.get(c.name) ?? "") == c.cone { continue }
+        covered_by.push(c.name.clone())
+        let .Some(o) = c.observation else {
+            waiting = true
+            continue
+        }
+        if o.stop == "Failed" || o.stop == "Crash" {
+            if killed_by.is_empty() { reason = first_line(o.detail) }
+            killed_by.push(c.name.clone())
+        } else if o.stop == "Timeout" { late = true } else if o.stop != "Complete" {
+            unclear = true
+            if reason.is_empty() { reason = "${o.stop}: ${first_line(o.detail)}" }
+        }
+    }
+    let status = if killed_by.len() > 0 { Status.Killed } else if late { Status.Timeout } else if waiting { return .None } else if unclear { Status.RuntimeError } else if covered_by.len() > 0 { Status.Survived } else { Status.NoCoverage }
+    .Some(Verdict { status, killed_by, covered_by, reason })
+}
+
+fn Verdict.plain(status: Status, reason: str) -> Verdict {
+    Verdict { status, killed_by: [], covered_by: [], reason: reason.clone() }
+}
+
+fn first_line(text: str) -> str {
+    let t = text.trim()
+    let end = t.find("\n") ?? t.len()
+    t[0..end].clone()
+}

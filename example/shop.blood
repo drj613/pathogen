@@ -1,0 +1,24 @@
+/// A small shop with tests that pass but miss things. Run Pathogen on it to see which.
+namespace example
+
+/// The price in cents after the discount: a tenth off from 100 euros, nothing below.
+pub fn discounted(cents: u64) -> u64 {
+    if cents >= 10_000 { cents - cents / 10 } else { cents }
+}
+
+/// Postage in cents. Members and big orders don't pay any.
+pub fn postage(cents: u64, member: bool) -> u64 {
+    if member || cents > 5_000 { 0 } else { 495 }
+}
+
+/// What the customer pays.
+pub fn total(prices: Vec<u64>, member: bool) -> u64 {
+    let sum: u64 = 0
+    for p in prices { sum += p }
+    discounted(sum) + postage(sum, member)
+}
+
+/// How an order is greeted.
+pub fn greeting(name: str) -> str {
+    if name.is_empty() { "Hello!" } else { "Hello, $name!" }
+}

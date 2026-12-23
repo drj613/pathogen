@@ -1,0 +1,77 @@
+namespace pathogen
+
+fn put(root: str, path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let full = "$root/$path"
+    std.sys.Fs.make_dir_all(std.path.parent(full) ?? root)?
+    std.sys.write_text(full, text)?
+}
+
+test "a package's sources leave out tests, manifests, hidden folders and other packages" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        put(root, "package.blood", "Package { name: \"a\", src: \"src\" }")?
+        for f in ["src/a.blood", "src/deep/b.blood", "src/a_tests.blood", "src/a_spec.blood", "src/tests.blood", "other.blood", ".x/c.blood", "src/sub/package.blood", "src/sub/d.blood"] {
+            put(root, f, "")?
+        }
+        let p = Project.find("$root/src/deep")?
+        assert p.root == root && p.start == "src/deep" && p.members is .None
+        assert p.sources()? == ["src/a.blood", "src/deep/b.blood"]
+    }
+}
+
+test "a workspace's sources come from its members" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        put(root, "workspace.blood", "Workspace { members: [\"app\", \"pkg/*\"] }")?
+        for d in ["app", "pkg/one", "pkg/one/deep", "stray"] {
+            put(root, "$d/package.blood", "Package { name: \"x\" }")?
+            put(root, "$d/lib.blood", "")?
+        }
+        put(root, "loose.blood", "")?
+        put(root, "package.blood", "Package { name: \"whole\" }")?
+        let p = Project.find("$root/pkg/one")?
+        assert p.root == root && p.start == "pkg/one"
+        assert p.sources()? == ["app/lib.blood", "pkg/one/lib.blood"]
+    }
+}
+
+test "a copy has the code and links but not the history or the skipped folder" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        for f in ["in/a/b.blood", "in/.git/x", "in/.blood/y", "in/out/z"] { put(root, f, f)? }
+        std.sys.Fs.symlink("a/b.blood", "$root/in/link")?
+        copy_tree("$root/in", "$root/to", "out", false)?
+        assert std.sys.Fs.read_text("$root/to/a/b.blood")? == "in/a/b.blood"
+        assert std.sys.Fs.read_link("$root/to/link")? == "a/b.blood"
+        assert !exists("$root/to/.git") && !exists("$root/to/.blood") && !exists("$root/to/out")
+        copy_tree("$root/in", "$root/warm", "out", true)?
+        assert exists("$root/warm/.blood/y") && !exists("$root/warm/.git")
+    }
+}
+
+test "member patterns" {
+    assert is_member("pkg/a", "pkg/*") && !is_member("pkg/a/b", "pkg/*") && !is_member("pkg", "pkg/*")
+    assert is_member("pkg/a/b", "pkg/**") && !is_member("pkg", "pkg/**") && !is_member("pkgs/a", "pkg/**")
+    assert is_member("app", "./app") && !is_member("apple", "app") && is_member("", ".")
+}
+
+fn target_error(text: str) -> bool {
+    try {
+        let _ = target(text, "")?
+        false
+    } catch { Problem { .. } => true }
+}
+
+test "targets may name lines" {
+    assert target("a.blood", "src")? == Target { path: "src/a.blood", first: 1, last: std.u64.MAX }
+    assert target("./src", "")?.path == "src"
+    assert target("a.blood:7", "")? == Target { path: "a.blood", first: 7, last: 7 }
+    assert target("a.blood:7-9", "")? == Target { path: "a.blood", first: 7, last: 9 }
+    assert target_error("a.blood:") && target_error("a.blood:9-7") && target_error("a.blood:0") && target_error("a.blood:x")
+}

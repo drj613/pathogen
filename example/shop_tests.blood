@@ -1,0 +1,15 @@
+namespace example
+
+test "big orders get a discount" {
+    assert discounted(20_000) == 18_000
+    assert discounted(500) == 500
+}
+
+test "small orders pay postage" {
+    assert postage(1_000, false) == 495
+    assert postage(9_000, false) == 0
+}
+
+test "a total adds everything up" {
+    assert total([1_000, 2_000], false) == 3_495
+}
