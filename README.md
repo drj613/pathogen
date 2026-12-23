@@ -13,7 +13,7 @@ The idea and most of the names come from [Stryker](https://stryker-mutator.io/).
 You need [Blood](https://github.com/anomalyco/blood#readme) and Clang 16 or later.
 
 ```sh
-git clone https://github.com/drj613/pathogen
+git clone --branch v0.1.0 https://github.com/drj613/pathogen
 cd pathogen
 blood build pathogen_cli.main --release -o pathogen
 ```
@@ -132,7 +132,7 @@ Everything in `pathogen.json` is optional. These are the defaults:
 ## Use it from Blood
 
 ```sh
-blood pkg add github:drj613/pathogen --branch=main --caps=Fs --caps=Process --caps=Env --caps=Clock --caps=Stdio --caps=Scheduler
+blood pkg add github:drj613/pathogen@v0.1.0 --caps=Fs --caps=Process --caps=Env --caps=Clock --caps=Stdio --caps=Scheduler
 ```
 
 ```blood
