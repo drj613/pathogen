@@ -1,3 +1,4 @@
 {
-    "exclude": ["src/elements.blood"]
+    "exclude": ["src/elements.blood"],
+    "timeout": 2
 }

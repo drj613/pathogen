@@ -62,11 +62,13 @@ pub fn plan(start: str, config: Config) -> Plan needs { std.sys.Fs } fails { Pro
 }
 
 /// Which mutant to test next, and what stopped the run if something did.
-struct Queue { next: u64, done: u64, problem: str }
+struct Queue { next: u64, done: u64, problem: str, finished: bool }
+
+const STOPPED: str = "stopped"
 
 /// Lets no worker take another mutant.
 fn Queue.stop(mut q: Queue, why: str, end: u64) {
-    q.problem = why.clone()
+    if q.problem.is_empty() || why == STOPPED { q.problem = why.clone() }
     q.next = end
 }
 
@@ -78,13 +80,16 @@ fn default_workers(width: u64) -> u64 { std.num.clamp(width, 1, 8) }
 ///
 /// The project itself is only read. All changes are made to copies in a temporary folder.
 pub fn run(start: str, config: Config, progress: bool) -> Report
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
     fails { Problem, std.sys.IoError }
 {
     let began = std.sys.Clock.now()
     let p = plan(start, config)?
     let todo = [m.id for m in p.mutants if m.ignored is .None]
     let tool = Tool { blood: config.blood.clone(), tests: config.tests.clone(), timeout: config.timeout }
+    // From here on, Ctrl-C has to leave time to remove the copies. Threads started later inherit this.
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
+    defer { std.sys.Signals.close(move signals) ?? () }
     let temp = std.r#test.TempDir.with_prefix("pathogen-")?
     defer std.r#test.TempDir.close_quiet(move temp)
     let skip = join_path(p.project.start, std.path.normalize(config.output))
@@ -100,12 +105,24 @@ pub fn run(start: str, config: Config, progress: bool) -> Report
     for i in 1..workers { copy_tree(first, temp.join("$i")?, "", true)? }
     if progress { std.sys.Stdio.eprintln("${counted(baseline.names.len(), "test")} passed. Testing ${counted(todo.len(), "mutant")}, $workers at a time") }
 
-    let queue = std.sync.Mutex.new(Queue { next: 0, done: 0, problem: "" })
+    let queue = std.sync.Mutex.new(Queue { next: 0, done: 0, problem: "", finished: false })
     let base = temp.path().clone()
     // How often to say how far along it is, 0 for never.
     let step = if progress { todo.len() / 10 + 1 } else { 0 }
-    let parts = std.tasks.run_workers(workers) { w => work(p, todo, tool, baseline, queue, "$base/$w", step) }
+    let parts = scope {
+        let all = fork {
+            let made = std.tasks.run_workers(workers) { w => work(p, todo, tool, baseline, queue, "$base/$w", step) }
+            queue.with<Queue, ()> { mut q => q.finished = true }
+            made
+        }
+        while !queue.with({ mut q => q.finished }) {
+            if (std.sys.Signals.wait(signals, .Some(50_000_000)) ?? .None) is .Some(_) { queue.with<Queue, ()> { mut q => q.stop(STOPPED, todo.len()) } }
+        }
+        std.tasks.Task.join_ok(move all)
+    }
     let end = std.sync.Mutex.into_inner(move queue)
+    // Ctrl-C ends the tests as well, and a worker may have complained about that first.
+    if std.sys.Signals.try_recv(signals)? is .Some(_) { fail Problem { message: STOPPED.clone() } }
     if !end.problem.is_empty() { fail Problem { message: end.problem } }
 
     let verdicts: Map<u64, Verdict> = Map.new()
