@@ -1,0 +1,5 @@
+/// The library is the package in this folder, so that other packages can depend on it by the
+/// repository's address. The program is a package of its own, since a library can't have a `main`.
+Workspace {
+    members: [".", "cli"]
+}

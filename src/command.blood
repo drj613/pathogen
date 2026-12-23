@@ -81,33 +81,31 @@ fn say(text: str) needs { std.sys.Stdio } {
     try { std.sys.Stdio.write_out("${text.trim()}\n")? } catch { std.sys.IoError { .. } => {} }
 }
 
-/// 0 if all is well, 1 if the score is below `break`, 2 if the run couldn't be done.
-pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        try {
-            let spec = cli.root("pathogen", ABOUT.clone())
-            cli.Command.spec<Cli>(mut spec, cli.ROOT_CMD)
-            let full = cli.with_version(move spec, "pathogen $VERSION")
-            act(cli.Command.decode<Cli>(cli.matches(full, std.os.args())?, cli.ROOT_CMD)?)?
-        } catch {
-            cli.Usage { kind, message, .. } => match kind {
-                .Error { .. } => {
-                    std.sys.Stdio.eprintln(message)
-                    2
-                }
-                _ => {
-                    say(message)
-                    0
-                }
-            }
-            Problem { message } => {
-                std.sys.Stdio.eprintln("pathogen: $message")
-                2
-            }
-            std.sys.IoError { path, kind } => {
-                std.sys.Stdio.eprintln("pathogen: $path: $kind")
-                2
-            }
+/// Runs the `pathogen` command with these arguments, the program's name not among them, and gives
+/// its exit code: 0 if all is well, 1 if the score is below `break`, 2 if the run couldn't be done.
+pub fn command(args: Vec<str>) -> u8
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }
+{
+    try {
+        let spec = cli.root("pathogen", ABOUT.clone())
+        cli.Command.spec<Cli>(mut spec, cli.ROOT_CMD)
+        let full = cli.with_version(move spec, "pathogen $VERSION")
+        act(cli.Command.decode<Cli>(cli.matches(move full, args)?, cli.ROOT_CMD)?)?
+    } catch {
+        cli.Usage { kind, message, .. } => if kind is .Error { .. } {
+            std.sys.Stdio.eprintln(message.trim())
+            2
+        } else {
+            say(message)
+            0
+        }
+        Problem { message } => {
+            std.sys.Stdio.eprintln("pathogen: $message")
+            2
+        }
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("pathogen: $path: $kind")
+            2
         }
     }
 }
