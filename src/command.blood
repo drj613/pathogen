@@ -48,13 +48,13 @@ fn list_text(p: Plan) -> str {
     out
 }
 
-fn act(c: Cli) -> u8
+fn act(c: Cli, start: str) -> u8
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
     fails { Problem, std.sys.IoError }
 {
-    if c.config is .Some(path) { if !exists(path) { fail Problem { message: "$path: not found" } } }
-    let config = c.over(Config.read(c.config ?? CONFIG_FILE)?)
-    let start = std.sys.Fs.resolve(".")?
+    let settings = std.path.join(start, c.config ?? CONFIG_FILE)
+    if c.config is .Some(path) { if !exists(settings) { fail Problem { message: "$path: not found" } } }
+    let config = c.over(Config.read(settings)?)
     if c.list {
         std.sys.Stdio.write_out(list_text(plan(start, config)?))?
         return 0
@@ -65,9 +65,9 @@ fn act(c: Cli) -> u8
             let colour = std.sys.Stdio.is_tty(1) && std.sys.Env.var_non_empty("NO_COLOR") is .None
             std.sys.Stdio.write_out(r.text(colour))?
         } else {
-            std.sys.Fs.make_dir_all(config.output)?
             let path = "${config.output}/mutation.$name"
-            std.sys.write_text(path, if name == "json" { r.json() } else { r.html() })?
+            std.sys.Fs.make_dir_all(std.path.join(start, config.output))?
+            std.sys.write_text(std.path.join(start, path), if name == "json" { r.json() } else { r.html() })?
             std.sys.Stdio.eprintln("Wrote $path")
         }
     }
@@ -86,11 +86,18 @@ fn say(text: str) needs { std.sys.Stdio } {
 pub fn command(args: Vec<str>) -> u8
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
 {
+    command_in(".", args)
+}
+
+/// The same, in another folder than the current one.
+fn command_in(folder: str, args: Vec<str>) -> u8
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+{
     try {
         let spec = cli.root("pathogen", ABOUT.clone())
         cli.Command.spec<Cli>(mut spec, cli.ROOT_CMD)
         let full = cli.with_version(move spec, "pathogen $VERSION")
-        act(cli.Command.decode<Cli>(cli.matches(move full, args)?, cli.ROOT_CMD)?)?
+        act(cli.Command.decode<Cli>(cli.matches(move full, args)?, cli.ROOT_CMD)?, std.sys.Fs.resolve(folder)?)?
     } catch {
         cli.Usage { kind, message, .. } => if kind is .Error { .. } {
             std.sys.Stdio.eprintln(message.trim())

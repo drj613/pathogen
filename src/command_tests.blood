@@ -18,3 +18,44 @@ test "settings stay when the command line says nothing" {
     let got = c.over(Config { mutate: ["z"], workers: 5, timeout: 7, reporters: ["html"], output: "o", blood: "b" })
     assert got.mutate == ["z"] && got.workers == 5 && got.timeout == 7 && got.reporters == ["html"] && got.output == "o" && got.blood == "b"
 }
+
+test "the exit code tells how it went" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let _ = project(root, CODE)?
+        assert command_in(root, ["a.blood", "-q", "--blood", "$root/blood.sh", "--break", "75"]) == 0
+        assert command_in(root, ["a.blood", "-q", "--blood", "$root/blood.sh", "--break", "76"]) == 1
+        assert command_in(root, ["a.blood", "-q", "--blood", "$root/blood.sh", "-m", "Nope"]) == 2
+        assert command_in(root, ["a.blood", "-q", "--blood", "$root/blood.sh", "--config", "none.json"]) == 2
+        assert command_in(root, ["--nope"]) == 2 && command_in(root, ["--help"]) == 0 && command_in(root, ["--version"]) == 0
+        assert command_in("$root/none", ["--list"]) == 2
+    }
+}
+
+test "reports are written where they're asked for" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let _ = project(root, CODE)?
+        std.sys.write_text("$root/pathogen.json", r#"{"mutate": ["a.blood"], "reporters": ["json", "html"], "output": "out/deep"}"#)?
+        assert command_in(root, ["-q", "--list"]) == 0 && !exists("$root/out")
+        assert command_in(root, ["-q", "--blood", "$root/blood.sh"]) == 0
+        assert std.sys.Fs.read_text("$root/out/deep/mutation.json")?.starts_with("{")
+        assert std.sys.Fs.read_text("$root/out/deep/mutation.html")?.starts_with("<!doctype html>")
+        assert !exists("$root/pathogen-report")
+    }
+}
+
+test "the list shows each change on a line" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        put(root, "package.blood", "Package { name: \"a\" }")?
+        put(root, "a.blood", "namespace a\n// pathogen disable BooleanLiteral: why\n// pathogen disable FunctionBody\nfn f() -> bool {\n    !g()\n}\nfn g() { h() }\n// pathogen restore\nfn i() { j() }\n")?
+        assert list_text(plan(root, Config {})?) == "a.blood:4:17 FunctionBody !g() -> true (ignored)\na.blood:4:17 FunctionBody !g() -> false (ignored)\na.blood:5:5 BooleanLiteral ! -> (nothing) (ignored: why)\na.blood:7:9 FunctionBody h() -> (nothing) (ignored)\na.blood:9:9 FunctionBody j() -> (nothing)\n5 mutants in 1 file\n"
+    }
+}

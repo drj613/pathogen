@@ -36,15 +36,16 @@ pub fn plan(start: str, config: Config) -> Plan needs { std.sys.Fs } fails { Pro
         let here = [t.clone() for t in wanted if is_in(path, t.path)]
         if here.is_empty() { continue }
         for t in here { let _ = used.insert(t.path.clone()) }
-        let text = std.sys.Fs.read_text("${project.root}/$path") ?? ""
         let found = try {
-            let s = Source.parse(path, text)?
+            let s = Source.parse(path, std.sys.Fs.read_text("${project.root}/$path")?)?
             let all = s.mutants(0)?
             files.push(s)
             all
         } catch {
             LexError { at, message } => fail Problem { message: "$path: $message (byte $at)" }
             BadDirective { line, message } => fail Problem { message: "$path:$line: $message" }
+            std.Malformed { .. } => fail Problem { message: "$path isn't UTF-8 text" }
+            _ => ?
         }
         for m in found {
             if !config.uses(m.edit.mutator) || !here.any({ t => m.from.line >= t.first && m.from.line <= t.last }) { continue }

@@ -123,3 +123,67 @@ test "mutators can be named in any case" {
     assert Mutator.named("stringliteral") is .Some(.StringLiteral)
     assert Mutator.named("nope") is .None
 }
+
+fn changed(text: str) -> str fails { LexError } {
+    let s = Source.parse("t.blood", "fn f(a: u64) -> Odd {\n$text\n}")?
+    std.text.join(["${s.text[e.lo..e.hi]} ${e.replacement}" for e in s.edits()], ", ")
+}
+
+test "every operator" {
+    let both = "a - b / c % d"
+    assert changed(both)? == "- +, / *, % *"
+    assert changed("a + b * c")? == "+ -, * /"
+    for (op, to) in [("+=", "-="), ("-=", "+="), ("*=", "/="), ("/=", "*="), ("%=", "*="), ("&=", "|="), ("|=", "&="), ("^=", "&="), ("<<=", ">>="), (">>=", "<<="), ("&", "|"), ("|", "&"), ("^", "&"), ("<<", ">>"), (">>", "<<"), ("==", "!="), ("!=", "=="), ("&&", "||"), ("||", "&&")] {
+        assert changed("a $op b")? == "$op $to"
+    }
+    for (op, near, far) in [("<", "<=", ">="), ("<=", "<", ">"), (">", ">=", "<="), (">=", ">", "<")] {
+        assert changed("a $op b")? == "$op $near, $op $far"
+    }
+    assert changed("for i in a..=b { c }")? == "..= .." && changed("true, false")? == "true false, false true"
+}
+
+test "every pair of methods, both ways" {
+    for (a, b) in [("min", "max"), ("starts_with", "ends_with"), ("any", "all"), ("trim_start", "trim_end"), ("find", "rfind"), ("checked_add", "checked_sub"), ("wrapping_add", "wrapping_sub"), ("saturating_add", "saturating_sub"), ("to_upper", "to_lower")] {
+        assert changed("x.$a(y)")? == "$a $b" && changed("x.$b(y)")? == "$b $a"
+    }
+}
+
+test "every type with plain values" {
+    for t in ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64"] { assert plain_values(t) == ["0", "1"] }
+    for t in ["f32", "f64"] { assert plain_values(t) == ["0.0", "1.0"] }
+    assert plain_values("str") == ["\"\"", "\"pathogen was here\""] && plain_values("()") == [""] && plain_values("") == [""]
+    for t in ["Option<A>", "std.Option<A>"] { assert plain_values(t) == [".None"] }
+    for t in ["Vec<A>", "std.Vec<A>"] { assert plain_values(t) == ["[]"] }
+    for t in ["Map", "std.Map", "Set", "std.Set"] { assert plain_values("$t<A>") == ["$t.new()"] }
+    assert plain_values("Odd").is_empty() && plain_values("Mapped").is_empty()
+}
+
+test "a sign after an operator, a bracket or a keyword is a sign" {
+    for before in [",", "=", "=>", "+", "*", "<", "==", "&&", "return", "if", "else", "in", "match", "while", "assert", "fail", "is"] {
+        assert body("a $before -b", .UnaryOperator)?.len() == 1
+        assert body("a $before -b", .ArithmeticOperator)?.len() == if before == "+" || before == "*" { 1 } else { 0 }
+    }
+    assert body("f(-a)[-b]", .UnaryOperator)? == ["f(a)[-b]", "f(-a)[b]"] && body("{ -a }", .UnaryOperator)? == ["{ a }"]
+    for before in ["a", "1", "f(b)", "b[0]", "b?"] { assert body("$before - c", .UnaryOperator)?.is_empty() && body("$before - c", .ArithmeticOperator)?.len() == 1 }
+}
+
+test "what follows a fallback's left side stays" {
+    for before in ["let x =", "return", "x +=", "b =>", "if"] {
+        assert body("$before c.d(e) ?? g", .FallbackOperator)? == ["$before g"]
+    }
+    // `??` binds looser than every other operator, so all of `a && b` is its left side.
+    assert body("let x = a && b + c ?? g", .FallbackOperator)? == ["let x = g"]
+    assert body("f(a, [b, c ?? g])", .FallbackOperator)? == ["f(a, [b, g])"]
+}
+
+test "names of fields and arguments aren't values" {
+    assert changed("S { true: a, b: c.true }")? == ""
+}
+
+test "changes come in the order of the text" {
+    let last: u64 = 0
+    for e in Source.parse("t.blood", "fn f() -> bool { if a > b { !c } else { d ?? e == 1 } }")?.edits() {
+        assert e.lo >= last
+        last = e.lo
+    }
+}

@@ -1,11 +1,12 @@
 namespace pathogen
 
 /// Stands in for `blood`: the test `t` reaches everything and fails once `+` is gone from a.blood,
-/// and `check` refuses a string for `zero`.
+/// and `check` refuses `true` in b.blood.
 const FAKE: str = r#"#!/bin/sh
 cone=$(cksum < a.blood)
 stop=Complete
 grep -q "a + b" a.blood || stop=Failed
+grep -q "true" b.blood && [ $1 = check ] && echo '{"ok":false}' && exit 1
 grep -q "broken" a.blood && exit 3
 case $1 in
 check) echo '{"ok":true}' ;;
@@ -101,6 +102,9 @@ test "code that can't be read is a problem with a place" {
         assert plan_error(root, c)?.contains("a.blood:2: ")
         std.sys.write_text("$root/a.blood", "fn a() { \"")?
         assert plan_error(root, c)?.starts_with("a.blood: ")
+        let bytes: Vec<u8> = [0xff, 0xfe]
+        std.sys.Fs.write("$root/a.blood", bytes)?
+        assert plan_error(root, c)?.contains("UTF-8")
     }
 }
 
@@ -119,4 +123,33 @@ test "a compiler that gives no answer stops the run" {
         }
         assert said.contains("no answer")
     }
+}
+
+test "a change no test reaches is compiled as well" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c = project(root, CODE)?
+        c.mutate = ["b.blood"]
+        let r = run(root, c, false)?
+        assert [status_name(o.verdict.status) for o in r.outcomes] == ["CompileError", "CompileError"]
+        std.sys.write_text("$root/b.blood", "namespace a\nfn no() -> u64 { 7 }\n")?
+        assert [status_name(o.verdict.status) for o in run(root, c, false)?.outcomes] == ["NoCoverage", "NoCoverage"]
+        std.sys.write_text("$root/b.blood", "namespace a\nfn no() -> bool { true }\n")?
+        assert plan(root, c)?.mutants.len() == 2 && command_in(root, ["-q", "--blood", "$root/blood.sh"]) == 2
+    }
+}
+
+test "one worker for each core, within reason" {
+    assert default_workers(0) == 1 && default_workers(4) == 4 && default_workers(99) == 8
+}
+
+test "a request to stop wins over other problems" {
+    let q = Queue { next: 0, done: 0, problem: "", finished: false }
+    q.stop("first", 9)
+    q.stop("second", 9)
+    assert q.problem == "first" && q.next == 9
+    q.stop(STOPPED, 9)
+    assert q.problem == STOPPED
 }
