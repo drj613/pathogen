@@ -109,21 +109,21 @@ Every mutant has to run against every test that reaches it, so this is slower. R
 
 ### In CI
 
-`pathogen --break 75` exits with 1 if the score is below 75, and `--break-covered 90` does the same for the "Covered" score. Pathogen exits with 2 if it couldn't run, for example because a test already fails.
+`pathogen --break 75` exits with 1 if the score is below 75, and `--break-covered 90` does the same for the "Covered" score. Pathogen exits with 2 if it couldn't run, for example because a test already fails. A new version of Pathogen can have new mutators and so give another score. Check your limits when you update.
 
-The whole project can take a while. For a pull request, test only the lines it changes, and show the result on the job's page:
+The whole project can take a while. For a pull request, test only the lines it changes. This shows what no test noticed as warnings on those lines, and the full result on the job's page:
 
 ```yaml
 - uses: actions/checkout@v4
   with:
     fetch-depth: 0   # --since needs the history
-- run: pathogen --since origin/${{ github.base_ref }} -r text -r markdown
+- run: pathogen --since origin/${{ github.base_ref }} -r text -r markdown -r github
 - run: cat pathogen-report/mutation.md >> "$GITHUB_STEP_SUMMARY"
 ```
 
 If no code changed, that passes without running anything. `--since` looks at changed code, not at changed tests. `-i` handles both.
 
-Add `-r github` to see the changes no test noticed as warnings on the lines of the pull request. GitHub shows only the first ten warnings of a step, so there's one for each line, and the job's page has the full list.
+GitHub shows only the first ten warnings of a step, so Pathogen makes one for each line, with all its changes.
 
 The JSON report is in the format of the [Stryker dashboard](https://stryker-mutator.io/docs/General/dashboard/), which keeps reports of GitHub projects and makes a badge for your README. You need an API key from there, and the report contains your source code:
 
@@ -187,7 +187,7 @@ A comment covers a whole line, with every mutant that may turn up there later. T
 pathogen src/price.blood:12 --accept "rounding: both give the same cent"
 ```
 
-This tests line 12 and adds its survivors to `pathogen-accepted.json`. Commit that file. From then on they count as ignored, until something in their function changes. Then they're tested again, and the next `--accept` clears out the old entries.
+This tests line 12 and adds its survivors to `pathogen-accepted.json`. Commit that file. From then on they count as ignored, until something in their function changes. Then they're tested again, and the next `--accept` clears out the old entries. If a file has the very same function twice, Pathogen can't tell their mutants apart, so use a comment there.
 
 Some calls aren't worth a test anywhere, such as logging. `ignoreCalls` leaves them alone, with everything in their parentheses:
 
@@ -284,11 +284,11 @@ pub fn main() -> u8 {
 
 Pathogen runs its workers on `std.tasks.PoolTasks`, so your program has to provide that.
 
-`pathogen.plan` finds the mutants without testing them. `Report` has `text`, `json`, `html`, `markdown`, `github`, `tally` and `passes`.
+`pathogen.plan` finds the mutants without testing them. `Report` has `text`, `json`, `html`, `markdown`, `github`, `tally` and `passes`. Its `idle` lists the tests that `audit_tests` found, and `left_out` says how many mutants the limits left out.
 
 ## How it works
 
-1. Pathogen copies your project to a temporary folder, one copy for each worker. Set `TMPDIR` to choose where. Your own files are only read; Pathogen writes only its reports and, with `-i`, `.blood/pathogen`.
+1. Pathogen copies your project to a temporary folder, one copy for each worker. Set `TMPDIR` to choose where. Your own files are only read; Pathogen writes only its reports, with `-i` also `.blood/pathogen`, and with `--accept` also `pathogen-accepted.json`.
 2. It runs all tests once without changes. They have to pass. How long each one takes sets its time limit for the mutants.
 3. For each mutant it changes one file in a copy, runs `blood test`, and puts the file back. Blood only compiles and runs again what the change affects.
 4. `blood test --json` gives each test a hash of all the code it can reach. If a mutant changes no test's hash, no test covers it. A failure in a test whose hash didn't change isn't held against the mutant. All mutants in one function are reached by the same tests, so after the first one, only those tests run for the rest.
