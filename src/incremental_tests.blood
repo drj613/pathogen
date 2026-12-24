@@ -175,7 +175,7 @@ test "an incremental run says the same as a new one, with less work" {
         c.mutate = ["a.blood"]
         c.incremental = true
         let first = run(root, c, false)?
-        assert first.kept == 0 && exists("$root/pathogen-report/incremental.json")
+        assert first.kept == 0 && exists("$root/pathogen-report/incremental.json")?
         let again = run(root, c, false)?
         assert again.kept == 4 && verdicts(again) == verdicts(first) && again.outcomes[3].verdict == first.outcomes[3].verdict
         c.force = true
@@ -192,7 +192,7 @@ test "an incremental run says the same as a new one, with less work" {
         put(root, ".blood/pathogen/x", "bad")?
         assert run(root, c, false)?.kept == 4 && std.sys.Fs.read_text("$root/.blood/pathogen/x")? == "fine\nfine\n"
         c.incremental_file = "else.json"
-        assert run(root, c, false)?.kept == 0 && exists("$root/else.json")
+        assert run(root, c, false)?.kept == 0 && exists("$root/else.json")?
         assert run(root, c, false)?.kept == 4
         c.incremental = false
         assert run(root, c, false)?.kept == 0

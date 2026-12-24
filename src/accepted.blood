@@ -23,8 +23,8 @@ struct AcceptedList { accepted: Vec<Accepted> = [] }
 
 /// The nearest list, going up from the current folder. A new one goes next to the settings, or to
 /// the project's root.
-fn Project.accepted_file(p: Project) -> str needs { std.sys.Fs } {
-    std.path.join(p.nearest(ACCEPTED_FILE) ?? (p.nearest(CONFIG_FILE) ?? p.root.clone()), ACCEPTED_FILE)
+fn Project.accepted_file(p: Project) -> str needs { std.sys.Fs } fails { Problem } {
+    std.path.join(p.nearest(ACCEPTED_FILE)? ?? (p.nearest(CONFIG_FILE)? ?? p.root.clone()), ACCEPTED_FILE)
 }
 
 fn AcceptedList.read(path: str) -> AcceptedList needs { std.sys.Fs } fails { Problem } {
@@ -57,7 +57,7 @@ struct Added { added: u64, unclear: u64, path: str }
 /// Accepts every mutant that survived this run. They no longer count, in this report either.
 fn Report.accept(mut r: Report, start: str, reason: str) -> Added needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
     let project = Project.find(start)?
-    let path = project.accepted_file()
+    let path = project.accepted_file()?
     let present: Map<str, Set<str>> = Map.new()
     for f in r.files { present.insert(f.path.clone(), f.key_set()) }
     let sources = project.sources()?

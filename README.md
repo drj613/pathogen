@@ -75,7 +75,7 @@ The score is the share of counted mutants that were killed or timed out. "Covere
 - For a mutant that survived or wasn't covered, only new and changed tests run.
 - Everything else is tested again.
 
-"The same" is exact: Blood gives each test a hash of all the code it can reach. Results from an interrupted run are kept too, so you can stop with Ctrl-C and go on later.
+"The same" is exact: Blood gives each test a hash of all the code it can reach. Results from an interrupted run are kept too, so you can stop with Ctrl-C and go on later. Two runs at once don't harm each other, but only the results of the one that ends last are kept.
 
 Pathogen can't see changes outside the code, such as a file a test reads. Use `--force` with `-i` to test everything again and keep the new results.
 
@@ -292,7 +292,7 @@ Pathogen runs its workers on `std.tasks.PoolTasks`, so your program has to provi
 
 ## How it works
 
-1. Pathogen copies your project to a temporary folder, one copy for each worker. Set `TMPDIR` to choose where. Your own files are only read; Pathogen writes only its reports, with `-i` also `.blood/pathogen`, and with `--accept` also `pathogen-accepted.json`.
+1. Pathogen copies your project to a temporary folder, one copy for each worker. Set `TMPDIR` to choose where. Once the tests are running, you can go on editing. Your own files are only read; Pathogen writes only its reports, with `-i` also `.blood/pathogen` and `.blood/pathogen.lock`, and with `--accept` also `pathogen-accepted.json`.
 2. It runs all tests once without changes. They have to pass. How long each one takes sets its time limit for the mutants.
 3. For each mutant it changes one file in a copy, runs `blood test`, and puts the file back. Blood only compiles and runs again what the change affects.
 4. `blood test --json` gives each test a hash of all the code it can reach. If a mutant changes no test's hash, no test covers it. A failure in a test whose hash didn't change isn't held against the mutant. All mutants in one function are reached by the same tests, so after the first one, only those tests run for the rest.
@@ -323,6 +323,8 @@ They do work well together: a good `ensures` kills mutants without another asser
 ```sh
 blood check && blood test
 ```
+
+The tests in `src/crip_*` use [crip](https://github.com/drj613/crip): they run Pathogen in memory again and again, and each time another call fails, lies, or is cut off by a crash or a power cut. Packages that use Pathogen don't get crip.
 
 `src/` is the library and `cli/` the program. `src/elements.blood` is generated: see [third_party/NOTICE.md](third_party/NOTICE.md).
 

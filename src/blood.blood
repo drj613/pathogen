@@ -112,21 +112,31 @@ fn Tool.ask(t: Tool, dir: str, flag: str) -> TestRun needs { std.sys.Process } f
         _ => ?
     }
     let run = try { std.json.decode<TestRun>(out.stdout)? } catch {
-        std.json.Bad { .. } => fail Problem { message: "`${t.blood} test --json` gave no answer Pathogen can read. ${last_lines(out.stderr, out.stdout)}" }
+        std.json.Bad { .. } => fail t.no_answer("test", out)
     }
     if !run.error.is_empty() && run.choices.is_empty() && run.refusals.is_empty() { fail Problem { message: "`${t.blood} test` can't do this: ${run.message}" } }
     run
 }
 
+fn Tool.no_answer(t: Tool, verb: str, out: std.sys.Output) -> Problem {
+    let how = match out.status {
+        .Code { code } => "exit code $code"
+        .Signal { number } => "ended by signal $number"
+        .Unknown => "ended in an unknown way"
+    }
+    Problem { message: "`${t.blood} $verb --json` gave no answer Pathogen can read ($how). ${last_lines(out.stderr, out.stdout)}".trim().clone() }
+}
+
 /// Why these files don't compile, tested or not, or `.None` if they do.
 ///
 /// Checking a whole workspace can take minutes and more memory than there is.
-fn Tool.mistakes(t: Tool, dir: str, files: Vec<str>) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError } {
+fn Tool.mistakes(t: Tool, dir: str, files: Vec<str>) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError, Problem } {
     let cmd = t.command(dir, "check")
     for f in files { std.sys.arg(mut cmd, f) }
     let out = std.sys.Process.run_status(cmd)?
     let run = try { std.json.decode<CheckRun>(out.stdout)? } catch {
-        std.json.Bad { .. } => CheckRun { ok: out.status is .Code { code: 0 }, diagnostics: [last_lines(out.stderr, out.stdout)] }
+        // It may have run out of memory, which says nothing about the code.
+        std.json.Bad { .. } => fail t.no_answer("check", out)
     }
     if run.ok { return .None }
     .Some(std.text.join([run.diagnostics[i].clone() for i in 0..std.num.min(run.diagnostics.len(), 3)], "\n"))

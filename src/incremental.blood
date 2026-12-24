@@ -60,11 +60,10 @@ fn Past.read(path: str, compiler: str) -> Option<Past> needs { std.sys.Fs } fail
     .Some(past)
 }
 
-/// Writes the file in one go, so that being interrupted can't leave half of it.
+/// Writes the file in one go, so that neither being interrupted nor another run can leave half of it.
 fn Past.write(p: Past, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
-    std.sys.write_text("$path.new", std.json.encode(p))?
-    std.sys.Fs.rename("$path.new", path)?
+    std.sys.write_text(path, std.json.encode(p))?
 }
 
 fn percents(factor: f64) -> u64 { (factor * 100.0 + 0.5).to_u64() }

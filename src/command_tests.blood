@@ -30,7 +30,7 @@ test "the exit code tells how it went" {
         assert command_in(root, ["a.blood", "-q", "--blood", "$root/blood.sh", "--break", "75"]) == 0
         assert command_in(root, ["a.blood", "-q", "--blood", "$root/blood.sh", "--break", "76"]) == 1
         assert command_in(root, ["a.blood", "-q", "--blood", "$root/blood.sh", "--break-covered", "76"]) == 1
-        assert command_in(root, ["a.blood", "-q", "--blood", "$root/blood.sh", "-r", "github"]) == 0 && !exists("$root/pathogen-report")
+        assert command_in(root, ["a.blood", "-q", "--blood", "$root/blood.sh", "-r", "github"]) == 0 && !exists("$root/pathogen-report")?
         assert command_in(root, ["a.blood", "-q", "--blood", "$root/blood.sh", "-m", "Nope"]) == 2
         assert command_in(root, ["a.blood", "-q", "--blood", "$root/blood.sh", "--config", "none.json"]) == 2
         assert command_in(root, ["--nope"]) == 2 && command_in(root, ["--help"]) == 0 && command_in(root, ["--version"]) == 0
@@ -45,11 +45,11 @@ test "reports are written where they're asked for" {
         let root = t.path()
         let _ = project(root, CODE)?
         std.sys.write_text("$root/pathogen.json", r#"{"mutate": ["a.blood"], "reporters": ["json", "html"], "output": "out/deep"}"#)?
-        assert command_in(root, ["-q", "--list"]) == 0 && !exists("$root/out")
+        assert command_in(root, ["-q", "--list"]) == 0 && !exists("$root/out")?
         assert command_in(root, ["-q", "--blood", "$root/blood.sh"]) == 0
         assert std.sys.Fs.read_text("$root/out/deep/mutation.json")?.starts_with("{")
         assert std.sys.Fs.read_text("$root/out/deep/mutation.html")?.starts_with("<!doctype html>")
-        assert !exists("$root/pathogen-report")
+        assert !exists("$root/pathogen-report")?
     }
 }
 
@@ -70,7 +70,7 @@ test "a dry run tests nothing, and says how much there is" {
         defer std.r#test.TempDir.close_quiet(move t)
         let root = t.path()
         let c = project(root, CODE)?
-        assert command_in(root, ["-q", "--dry-run", "-r", "json", "--blood", "$root/blood.sh"]) == 0 && !exists("$root/pathogen-report")
+        assert command_in(root, ["-q", "--dry-run", "-r", "json", "--blood", "$root/blood.sh"]) == 0 && !exists("$root/pathogen-report")?
         c.dry_run = true
         c.mutate = ["a.blood"]
         let r = run(root, c, false)?
@@ -85,7 +85,7 @@ test "init writes the defaults once" {
         let root = t.path()
         assert command_in(root, ["--init"]) == 0
         assert std.json.encode(Config.read("$root/pathogen.json")?) == std.json.encode(Config {})
-        assert command_in(root, ["--init"]) == 2 && command_in(root, ["--init", "--config", "b.json"]) == 0 && exists("$root/b.json")
+        assert command_in(root, ["--init"]) == 2 && command_in(root, ["--init", "--config", "b.json"]) == 0 && exists("$root/b.json")?
     }
 }
 
@@ -121,8 +121,8 @@ test "settings are found from a subfolder, and mean what they mean at home" {
         assert nearest_settings(root)?.mutate == ["sub/*/a.blood:4", "!x"]
         // Reports and accepted changes go where the settings are, and what the command line says is meant from here.
         assert command_in(sub, ["b.blood", "a.blood", "-q", "--blood", "$root/blood.sh", "-i", "-r", "json", "--accept", "why"]) == 0
-        assert exists("$root/pathogen-report/mutation.json") && exists("$root/i.json") && !exists("$sub/pathogen-report")
-        assert !exists("$sub/$ACCEPTED_FILE") && AcceptedList.read("$root/$ACCEPTED_FILE")?.accepted.any({ a => a.file == "sub/deep/a.blood" })
+        assert exists("$root/pathogen-report/mutation.json")? && exists("$root/i.json")? && !exists("$sub/pathogen-report")?
+        assert !exists("$sub/$ACCEPTED_FILE")? && AcceptedList.read("$root/$ACCEPTED_FILE")?.accepted.any({ a => a.file == "sub/deep/a.blood" })
         assert plan(sub, Config {})?.mutants.any({ m => m.ignored is .Some(_) }) && plan(root, Config {})?.mutants.any({ m => m.ignored is .Some(_) })
         // A nearer file wins.
         put(root, "sub/pathogen.json", "{}")?

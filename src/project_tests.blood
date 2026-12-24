@@ -52,11 +52,11 @@ test "a copy has the code and links but not the history or the skipped folder" {
         copy_tree("$root/in", "$root/to", ["out"], false)?
         assert std.sys.Fs.read_text("$root/to/a/b.blood")? == "in/a/b.blood"
         assert std.sys.Fs.read_link("$root/to/link")? == "a/b.blood"
-        assert !exists("$root/to/.git") && !exists("$root/to/.blood") && !exists("$root/to/out")
+        assert !exists("$root/to/.git")? && !exists("$root/to/.blood")? && !exists("$root/to/out")?
         // `TMPDIR` may be in the project.
-        assert exists("$root/to/tmp/kept") && !exists("$root/to/tmp/.pathogen-.blood-tmp-1-0")
+        assert exists("$root/to/tmp/kept")? && !exists("$root/to/tmp/.pathogen-.blood-tmp-1-0")?
         copy_tree("$root/in", "$root/warm", ["out"], true)?
-        assert exists("$root/warm/.blood/y") && !exists("$root/warm/.git")
+        assert exists("$root/warm/.blood/y")? && !exists("$root/warm/.git")?
     }
 }
 
@@ -110,12 +110,12 @@ test "the nearest file wins, up to the root" {
         let p = Project { root: "$top/p", start: "a/b", members: .None }
         put(top, "p/a/b/c", "")?
         put(top, "x", "")?
-        assert p.nearest("x") is .None
+        assert p.nearest("x")? is .None
         put(top, "p/x", "")?
-        assert (p.nearest("x") ?? "") == "$top/p"
+        assert (p.nearest("x")? ?? "") == "$top/p"
         put(top, "p/a/x", "")?
-        assert (p.nearest("x") ?? "") == "$top/p/a"
+        assert (p.nearest("x")? ?? "") == "$top/p/a"
         put(top, "p/a/b/x", "")?
-        assert (p.nearest("x") ?? "") == "$top/p/a/b"
+        assert (p.nearest("x")? ?? "") == "$top/p/a/b"
     }
 }

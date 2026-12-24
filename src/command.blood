@@ -90,11 +90,11 @@ fn list_text(p: Plan, config: Config) -> str {
 /// The settings of the nearest `pathogen.json`, from here up to the project's root. What it says
 /// about files is meant from its own folder.
 fn nearest_settings(start: str) -> Config needs { std.sys.Fs } fails { Problem } {
-    let .Some(dir) = Project.find(start)?.nearest(CONFIG_FILE) else { return Config {} }
+    let .Some(dir) = Project.find(start)?.nearest(CONFIG_FILE)? else { return Config {} }
     let config = Config.read(std.path.join(dir, CONFIG_FILE))?
     let up = relative_to(start, dir)
     // A test target can be a file. Anything else is a name.
-    config.tests = [if !up.is_empty() && exists(std.path.join(dir, t)) { std.path.join(up, t) } else { t.clone() } for t in config.tests]
+    config.tests = [if !up.is_empty() && exists(std.path.join(dir, t))? { std.path.join(up, t) } else { t.clone() } for t in config.tests]
     config.moved(up)
 }
 
@@ -103,9 +103,9 @@ fn act(c: Cli, start: str) -> u8
     fails { Problem, std.sys.IoError }
 {
     let settings = std.path.join(start, c.config ?? CONFIG_FILE)
-    if c.config is .Some(path) { if !c.init && !exists(settings) { fail Problem { message: "$path: not found" } } }
+    if c.config is .Some(path) { if !c.init && !exists(settings)? { fail Problem { message: "$path: not found" } } }
     if c.init {
-        if exists(settings) { fail Problem { message: "${c.config ?? CONFIG_FILE} is already there" } }
+        if exists(settings)? { fail Problem { message: "${c.config ?? CONFIG_FILE} is already there" } }
         std.sys.write_text(settings, "${std.json.encode_pretty(Config {})}\n")?
         note("Wrote ${c.config ?? CONFIG_FILE}")
         return 0

@@ -28,7 +28,10 @@ fn is_in(path: str, folder: str) -> bool {
     folder.is_empty() || folder == "." || path == folder || path.starts_with("$folder/")
 }
 
-fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+/// Fails if nobody can tell, so that no settings or code are left out without a word.
+fn exists(path: str) -> bool needs { std.sys.Fs } fails { Problem } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { kind, .. } => fail Problem { message: "$path: $kind" } }
+}
 
 /// The strings a manifest gives for `field`, whether that's one or a list.
 fn manifest_strings(text: str, field: str) -> Vec<str> fails { LexError } {
@@ -60,13 +63,13 @@ pub fn Project.find(start: str) -> Project needs { std.sys.Fs } fails { Problem 
     let package = ""
     let dir = start.clone()
     loop {
-        if exists("$dir/workspace.blood") {
+        if exists("$dir/workspace.blood")? {
             let members = read_manifest("$dir/workspace.blood", "members")?
             let own = relative_to(dir, package)
             if !package.is_empty() && !own.is_empty() && !members.any({ m => is_member(own, m) }) { break }
             return Project { start: relative_to(dir, start), root: dir, members: .Some(members) }
         }
-        if package.is_empty() && exists("$dir/package.blood") { package = dir.clone() }
+        if package.is_empty() && exists("$dir/package.blood")? { package = dir.clone() }
         let up = std.path.parent(dir) ?? ""
         if up.is_empty() || up == dir { break }
         dir = up
@@ -104,7 +107,7 @@ pub fn Project.sources(p: Project) -> Vec<str> needs { std.sys.Fs } fails { Prob
     while !open.is_empty() {
         let (dir, src) = open.pop() ?? ("", .None)
         let here = src
-        if exists(join_path(p.root, join_path(dir, "package.blood"))) {
+        if exists(join_path(p.root, join_path(dir, "package.blood")))? {
             let part = match p.members { .None => dir.is_empty(), .Some(all) => all.any({ m => is_member(dir, m) }) }
             // Members can be inside a package that isn't one itself.
             here = if part {
@@ -138,10 +141,10 @@ fn Project.place(p: Project, path: str) -> str needs { std.sys.Fs } {
 fn is_outside(place: str) -> bool { place == ".." || place.starts_with("../") }
 
 /// The nearest folder with this file, going up from the current one to the root.
-fn Project.nearest(p: Project, name: str) -> Option<str> needs { std.sys.Fs } {
+fn Project.nearest(p: Project, name: str) -> Option<str> needs { std.sys.Fs } fails { Problem } {
     let dir = p.start.clone()
     loop {
-        if exists(join_path(p.root, join_path(dir, name))) { return .Some(join_path(p.root, dir)) }
+        if exists(join_path(p.root, join_path(dir, name)))? { return .Some(join_path(p.root, dir)) }
         if dir.is_empty() { return .None }
         let up = dir.rfind("/") ?? 0
         dir = dir[0..up].clone()
