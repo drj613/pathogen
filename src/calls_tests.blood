@@ -17,27 +17,27 @@ test "patterns name calls by their end" {
 
 test "nothing inside such a call changes, nor does the call go away" {
     let code = "log.info(\"a\", x + 1)\nadd(\"b\")\ng(1 - log.info(true))"
-    assert loud(code, [])?.len() == 9
+    assert loud(code, [])?.len() == 11
     let got = loud(code, ["log.*"])?
-    assert got == ["FunctionBody $code", "CallStatement add(\"b\")", "StringLiteral \"b\"", "CallStatement g(1 - log.info(true))", "ArithmeticOperator -"]
+    assert got == ["FunctionBody $code", "CallStatement add(\"b\")", "StringLiteral \"b\"", "CallStatement g(1 - log.info(true))", "IntegerLiteral 1", "ArithmeticOperator -"]
 }
 
 test "a body of nothing but such calls stays" {
     assert loud("log.info(1)\nlog.warn(\"x\")?", ["log.*"])?.is_empty()
-    assert loud("log.info(1)\nadd(2)", ["log.*"])? == ["FunctionBody log.info(1)\nadd(2)", "CallStatement add(2)"]
-    assert loud("log.info(1)\nlet x = 2", ["log.*"])? == ["FunctionBody log.info(1)\nlet x = 2"]
+    assert loud("log.info(1)\nadd(2)", ["log.*"])? == ["FunctionBody log.info(1)\nadd(2)", "CallStatement add(2)", "IntegerLiteral 2"]
+    assert loud("log.info(1)\nlet x = 2", ["log.*"])? == ["FunctionBody log.info(1)\nlet x = 2", "IntegerLiteral 2"]
     assert loud("for x in xs { log.info(x) }\nb()", ["info"])? == ["FunctionBody for x in xs { log.info(x) }\nb()", "CallStatement b()"]
 }
 
 test "one other statement is enough, wherever it is" {
-    assert loud("add(2)\nlog.info(1)", ["log.*"])? == ["FunctionBody add(2)\nlog.info(1)", "CallStatement add(2)"]
+    assert loud("add(2)\nlog.info(1)", ["log.*"])? == ["FunctionBody add(2)\nlog.info(1)", "CallStatement add(2)", "IntegerLiteral 2"]
     assert loud("log.info(1)\nadd(2)", ["log.*", "add"])?.is_empty() && loud("add(2)", ["nope", "add"])?.is_empty()
 }
 
 test "a value such a call gives still counts" {
     let s = Source.parse("t.blood", "fn f() -> bool { log.on(1) }\n")?
     let calls = s.quiet_calls(["log.*"])
-    assert calls.len() == 1 && s.edits().len() == 2 && s.edits().all({ e => quiet_call(s, calls, e) is .None })
+    assert calls.len() == 1 && s.edits().len() == 3 && [e.lo for e in s.edits() if quiet_call(s, calls, e) is .None].len() == 2
 }
 
 test "the name of such a call doesn't change either" {

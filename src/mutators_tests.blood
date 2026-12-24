@@ -127,7 +127,7 @@ test "mutators can be named in any case" {
 
 fn changed(text: str) -> str fails { LexError } {
     let s = Source.parse("t.blood", "fn f(a: u64) -> Odd {\n$text\n}")?
-    std.text.join(["${s.text[e.lo..e.hi]} ${e.replacement}" for e in s.edits()], ", ")
+    std.text.join(["${s.text[e.lo..e.hi]} ${e.replacement}" for e in s.edits() if !(e.mutator is .LogicalOperand | .IntegerLiteral)], ", ")
 }
 
 test "every operator" {
@@ -223,4 +223,68 @@ test "a call alone in its block isn't changed twice" {
     assert calls("f()", "")?.is_empty() && calls("for x in xs { f() }\n1", " -> u64")?.is_empty()
     assert calls("if a { f() }\n1", " -> u64")?.is_empty()
     assert calls("if a is .Some(x) { f(x) }\n1", " -> u64")? == ["f(x)"]
+}
+
+test "each side of a logical operator goes once" {
+    assert body("a && b", .LogicalOperand)? == ["b", "a"]
+    assert body("a && b && c", .LogicalOperand)? == ["b && c", "a && c", "a && b"]
+    assert body("a || b && !c", .LogicalOperand)? == ["b && !c", "a", "a || !c", "a || b"]
+    assert body("let x = f(a > 1 && g(b, c), d)\n(e)", .LogicalOperand)? == ["let x = f(g(b, c), d)\n(e)", "let x = f(a > 1, d)\n(e)"]
+    assert body("let x = a\n    && b.c\n    .d()\nlet y = 1", .LogicalOperand)? == ["let x = b.c\n    .d()\nlet y = 1", "let x = a\nlet y = 1"]
+    assert body("[x for x in xs if a && b]", .LogicalOperand)? == ["[x for x in xs if b]", "[x for x in xs if a]"]
+    assert body("[a || b for x in xs]", .LogicalOperand)? == ["[b for x in xs]", "[a for x in xs]"]
+    assert body("f(|| a)", .LogicalOperand)?.is_empty()
+}
+
+test "the block after a condition isn't part of it" {
+    assert body("if a && b { c }", .LogicalOperand)? == ["if b { c }", "if a { c }"]
+    assert body("let x = a && xs.any { y => y }\nb", .LogicalOperand)? == ["let x = xs.any { y => y }\nb", "let x = a\nb"]
+    assert body("match a {\n b if c && d => e\n .F => g && h\n .I => j\n}", .LogicalOperand)? == [
+        "match a {\n b if d => e\n .F => g && h\n .I => j\n}", "match a {\n b if c => e\n .F => g && h\n .I => j\n}"
+        "match a {\n b if c && d => e\n .F => h\n .I => j\n}", "match a {\n b if c && d => e\n .F => g\n .I => j\n}"
+    ]
+}
+
+test "a side that gives names or meets a fallback stays" {
+    assert body("a is .Some(x) && x > 1", .LogicalOperand)? == ["a is .Some(x)"]
+    assert body("a && b is .Some { x } && x", .LogicalOperand)? == ["b is .Some { x } && x", "a && b is .Some { x }"]
+    assert body("a is .None && b", .LogicalOperand)? == ["b", "a is .None"]
+    assert body("a ?? b && c", .LogicalOperand)?.is_empty()
+}
+
+test "whole numbers go up by one" {
+    assert body("f(0, 1_099, 7u8, x.0) + 1.5 - 0xff", .IntegerLiteral)? == ["f(1, 1_099, 7u8, x.0) + 1.5 - 0xff", "f(0, 1100, 7u8, x.0) + 1.5 - 0xff", "f(0, 1_099, 8u8, x.0) + 1.5 - 0xff"]
+    assert body("let x: [u8; 4] = [0; 4]", .IntegerLiteral)? == ["let x: [u8; 4] = [1; 4]"]
+    assert body("18446744073709551615", .IntegerLiteral)?.is_empty()
+}
+
+test "an arm goes if another takes everything" {
+    assert body("match a { .B => 1, .C | .D => 2, _ => 3 }", .MatchArm)? == ["match a {  .C | .D => 2, _ => 3 }", "match a { .B => 1,  _ => 3 }"]
+    assert body("match a {\n 1 => { b }\n 2 if c => d\n    .e()\n .F(g)\n | .H => Map<A, B>.new()\n other => 3\n}", .MatchArm)? == [
+        "match a {\n \n 2 if c => d\n    .e()\n .F(g)\n | .H => Map<A, B>.new()\n other => 3\n}"
+        "match a {\n 1 => { b }\n \n .F(g)\n | .H => Map<A, B>.new()\n other => 3\n}"
+        "match a {\n 1 => { b }\n 2 if c => d\n    .e()\n \n other => 3\n}"
+    ]
+    assert body("try { a? } catch {\n B { .. } => 1\n _ => ?\n}", .MatchArm)? == ["try { a? } catch {\n \n _ => ?\n}"]
+}
+
+test "an arm stays if nothing takes over or nothing would change" {
+    assert body("match a { .B => 1, .C => 2 }", .MatchArm)?.is_empty()
+    assert body("match a { true => 1, false => 2 }", .MatchArm)?.is_empty()
+    assert body("match a { .B => 1, _ => 1 }", .MatchArm)?.is_empty()
+    assert body("match a { .B => 1, _ if c => 2, .D => 3 }", .MatchArm)?.is_empty()
+}
+
+test "early returns" {
+    assert body("if a {\n b()\n return c + 1\n}\nd", .EarlyReturn)? == ["if a {\n b()\n \n}\nd"]
+    assert body("if a { b } else { return }\nc", .EarlyReturn)? == ["if a { b } else {  }\nc"]
+    assert body("a\nreturn b", .EarlyReturn)?.is_empty()
+}
+
+test "a return that has to stay, or whose block goes anyway" {
+    assert body("if a { return b }\nc", .EarlyReturn)?.is_empty()
+    assert body("for a in b { return c }\nd", .EarlyReturn)?.is_empty()
+    assert body("let .Some(a) = b else { return c }\na", .EarlyReturn)?.is_empty()
+    assert body("match a { .B => return c, _ => d }", .EarlyReturn)?.is_empty()
+    assert body("if a is .Some(b) { return b }\nc", .EarlyReturn)? == ["if a is .Some(b) {  }\nc"]
 }

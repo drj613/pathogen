@@ -1,0 +1,37 @@
+/// Picks which mutants to test when the settings allow only so many.
+namespace pathogen
+
+/// A mutant, how it ranks, and how many of its file go first.
+struct Turn { id: u64, rank: str, round: u64 }
+
+/// Whether the settings limit the number of mutants.
+fn Config.has_limits(c: Config) -> bool { c.max_per_line > 0 || c.max_per_file > 0 || c.max_mutants > 0 }
+
+/// The mutants to test, out of `ids`.
+///
+/// Their keys decide. Those are hashes, so the choice is as good as random, but it's the same each
+/// time and changes elsewhere in the file don't matter.
+fn Config.pick(c: Config, mutants: Vec<Mutant>, ids: Vec<u64>) -> Vec<u64> {
+    if !c.has_limits() { return ids.clone() }
+    let turns = [Turn { id, rank: if mutants[id].key.is_empty() { short_hash(place_of(mutants[id])) } else { mutants[id].key.clone() }, round: 0 } for id in ids]
+    turns.sort_by { a, b => if a.rank != b.rank { a.rank.cmp(b.rank) } else { a.id.cmp(b.id) } }
+    let lines: Map<str, u64> = Map.new()
+    let files: Map<str, u64> = Map.new()
+    let kept: Vec<Turn> = []
+    for t in turns {
+        let m = mutants[t.id]
+        let line = "${m.file}:${m.from.line}"
+        let on_line = lines.get(line) ?? 0
+        let in_file = files.get(m.file) ?? 0
+        if (c.max_per_line > 0 && on_line >= c.max_per_line) || (c.max_per_file > 0 && in_file >= c.max_per_file) { continue }
+        lines.insert(line, on_line + 1)
+        files.insert(m.file.clone(), in_file + 1)
+        kept.push(Turn { id: t.id, rank: t.rank.clone(), round: in_file })
+    }
+    // Each file gets its turn, so that a large one doesn't take all.
+    kept.sort_by { a, b => if a.round != b.round { a.round.cmp(b.round) } else if a.rank != b.rank { a.rank.cmp(b.rank) } else { a.id.cmp(b.id) } }
+    let out = [t.id for t in kept]
+    if c.max_mutants > 0 { while out.len() > c.max_mutants { let _ = out.pop() ?? 0 } }
+    out.sort_by { a, b => a.cmp(b) }
+    out
+}

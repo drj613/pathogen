@@ -3,19 +3,21 @@ namespace pathogen
 test "the command line adds to the settings file and wins over it" {
     let spec = cli.root("pathogen", "")
     cli.Command.spec<Cli>(mut spec, cli.ROOT_CMD)
-    let args: Vec<str> = ["a.blood", "-j", "3", "-e", "x", "--exclude-mutator", "FunctionBody", "-m", "StringLiteral", "--break", "70", "-r", "json", "-t", "one", "-o", "out", "--blood", "b2", "--timeout", "4"]
+    let args: Vec<str> = ["a.blood", "-j", "3", "-e", "x", "--exclude-mutator", "FunctionBody", "-m", "StringLiteral", "--break", "70", "-r", "json", "-t", "one", "-o", "out", "--blood", "b2", "--timeout", "4", "--max-per-line", "1", "--max-per-file", "2", "--max-mutants", "3", "--break-covered", "80", "--audit-tests"]
     let c = cli.Command.decode<Cli>(cli.matches(move spec, args)?, cli.ROOT_CMD)?
     let got = c.over(Config { exclude: ["y"], mutate: ["z"], tests: ["two"] })
     assert got.mutate == ["a.blood"] && got.workers == 3 && got.exclude == ["y", "x"] && got.exclude_mutators == ["FunctionBody"]
     assert got.mutators == ["StringLiteral"] && got.thresholds.fail_below == 70 && got.reporters == ["json"] && got.tests == ["one"]
     assert got.output == "out" && got.blood == "b2" && got.timeout == 4
+    assert got.max_per_line == 1 && got.max_per_file == 2 && got.max_mutants == 3 && got.thresholds.fail_below_covered == 80 && got.audit_tests
 }
 
 test "settings stay when the command line says nothing" {
     let spec = cli.root("pathogen", "")
     cli.Command.spec<Cli>(mut spec, cli.ROOT_CMD)
     let c = cli.Command.decode<Cli>(cli.matches(move spec, [])?, cli.ROOT_CMD)?
-    let got = c.over(Config { mutate: ["z"], workers: 5, timeout: 7, reporters: ["html"], output: "o", blood: "b" })
+    let got = c.over(Config { mutate: ["z"], workers: 5, timeout: 7, reporters: ["html"], output: "o", blood: "b", max_per_line: 1, max_per_file: 2, max_mutants: 3, audit_tests: true, thresholds: Thresholds { fail_below_covered: 9 } })
+    assert got.max_per_line == 1 && got.max_per_file == 2 && got.max_mutants == 3 && got.thresholds.fail_below_covered == 9 && got.audit_tests
     assert got.mutate == ["z"] && got.workers == 5 && got.timeout == 7 && got.reporters == ["html"] && got.output == "o" && got.blood == "b"
 }
 
@@ -27,6 +29,8 @@ test "the exit code tells how it went" {
         let _ = project(root, CODE)?
         assert command_in(root, ["a.blood", "-q", "--blood", "$root/blood.sh", "--break", "75"]) == 0
         assert command_in(root, ["a.blood", "-q", "--blood", "$root/blood.sh", "--break", "76"]) == 1
+        assert command_in(root, ["a.blood", "-q", "--blood", "$root/blood.sh", "--break-covered", "76"]) == 1
+        assert command_in(root, ["a.blood", "-q", "--blood", "$root/blood.sh", "-r", "github"]) == 0 && !exists("$root/pathogen-report")
         assert command_in(root, ["a.blood", "-q", "--blood", "$root/blood.sh", "-m", "Nope"]) == 2
         assert command_in(root, ["a.blood", "-q", "--blood", "$root/blood.sh", "--config", "none.json"]) == 2
         assert command_in(root, ["--nope"]) == 2 && command_in(root, ["--help"]) == 0 && command_in(root, ["--version"]) == 0
@@ -56,7 +60,7 @@ test "the list shows each change on a line" {
         let root = t.path()
         put(root, "package.blood", "Package { name: \"a\" }")?
         put(root, "a.blood", "namespace a\n// pathogen disable BooleanLiteral: why\n// pathogen disable FunctionBody\nfn f() -> bool {\n    !g()\n}\nfn g() { h() }\n// pathogen restore\nfn i() { j() }\n")?
-        assert list_text(plan(root, Config {})?) == "a.blood:4:17 FunctionBody !g() -> true (ignored)\na.blood:4:17 FunctionBody !g() -> false (ignored)\na.blood:5:5 BooleanLiteral ! -> (nothing) (ignored: why)\na.blood:7:9 FunctionBody h() -> (nothing) (ignored)\na.blood:9:9 FunctionBody j() -> (nothing)\n5 mutants in 1 file\n"
+        assert list_text(plan(root, Config {})?, Config {}) == "a.blood:4:17 FunctionBody !g() -> true (ignored)\na.blood:4:17 FunctionBody !g() -> false (ignored)\na.blood:5:5 BooleanLiteral ! -> (nothing) (ignored: why)\na.blood:7:9 FunctionBody h() -> (nothing) (ignored)\na.blood:9:9 FunctionBody j() -> (nothing)\n5 mutants in 1 file\n"
     }
 }
 

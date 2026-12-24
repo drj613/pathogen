@@ -13,16 +13,22 @@ struct Cli {
     @cli.Command(short: "m", long: "mutator", value_name: "NAME", help: "use only this mutator (repeatable)") mutators: Vec<str>,
     @cli.Command(long: "exclude-mutator", value_name: "NAME", help: "leave this mutator out (repeatable)") exclude_mutators: Vec<str>,
     @cli.Command(value_name: "NAME", help: "how much to change: basic, standard or complete; default: complete") level: Option<str>,
+    @cli.Command(long: "max-per-line", value_name: "N", help: "test at most this many mutants on a line") max_per_line: Option<u64>,
+    @cli.Command(long: "max-per-file", value_name: "N", help: "test at most this many mutants in a file") max_per_file: Option<u64>,
+    @cli.Command(long: "max-mutants", value_name: "N", help: "test at most this many mutants in all") max_mutants: Option<u64>,
     @cli.Command(long: "ignore-call", value_name: "NAME", help: "leave calls to this function alone, such as eprintln or log.* (repeatable)") ignore_calls: Vec<str>,
     @cli.Command(long: "ignore-pattern", value_name: "PATH", help: "a file, folder or pattern the tests don't need, left out of the copies (repeatable)") ignore_patterns: Vec<str>,
     @cli.Command(long: "allow-empty", help: "exit with 0 if there are no tests") allow_empty: bool,
     @cli.Command(value_name: "SECONDS", help: "how much longer than normal a test may take, on top of --timeout-factor; default: 5") timeout: Option<u64>,
     @cli.Command(long: "timeout-factor", value_name: "N", help: "what a test's normal time is multiplied by for its limit; default: 1.5") timeout_factor: Option<f64>,
-    @cli.Command(short: "r", long: "reporter", value_name: "NAME", help: "text, json, html or markdown (repeatable); default: text") reporters: Vec<str>,
+    @cli.Command(short: "r", long: "reporter", value_name: "NAME", help: "text, json, html, markdown or github (repeatable); default: text") reporters: Vec<str>,
     @cli.Command(short: "o", value_name: "FOLDER", help: "where the reports go that are files; default: pathogen-report") output: Option<str>,
     @cli.Command(long: "break", value_name: "PERCENT", help: "exit with 1 if the score is lower than this") fail_below: Option<u64>,
+    @cli.Command(long: "break-covered", value_name: "PERCENT", help: "exit with 1 if the score of the code that tests reach is lower than this") fail_below_covered: Option<u64>,
+    @cli.Command(value_name: "REASON", help: "add the mutants that survive to pathogen-accepted.json, so they no longer count") accept: Option<str>,
     @cli.Command(value_name: "COMMIT", help: "only mutate lines that changed since this Git commit, branch or tag") since: Option<str>,
     @cli.Command(long: "disable-bail", help: "go on after a test fails, to list every test that notices a mutant") disable_bail: bool,
+    @cli.Command(long: "audit-tests", help: "look for tests that never notice a change; includes --disable-bail") audit_tests: bool,
     @cli.Command(long: "dry-run", help: "only run the tests without changes, and count the mutants") dry_run: bool,
     @cli.Command(help: "write a pathogen.json with the default settings") init: bool,
     @cli.Command(short: "i", help: "only test what may have changed since the last run with this option") incremental: bool,
@@ -50,6 +56,11 @@ fn Cli.over(c: Cli, move base: Config) -> Config {
     out.timeout = c.timeout ?? out.timeout
     out.timeout_factor = c.timeout_factor ?? out.timeout_factor
     out.thresholds.fail_below = c.fail_below ?? out.thresholds.fail_below
+    out.thresholds.fail_below_covered = c.fail_below_covered ?? out.thresholds.fail_below_covered
+    out.max_per_line = c.max_per_line ?? out.max_per_line
+    out.max_per_file = c.max_per_file ?? out.max_per_file
+    out.max_mutants = c.max_mutants ?? out.max_mutants
+    out.audit_tests = out.audit_tests || c.audit_tests
     out.disable_bail = out.disable_bail || c.disable_bail
     out.dry_run = out.dry_run || c.dry_run
     if c.since is .Some(s) { out.since = s.clone() }
@@ -61,13 +72,18 @@ fn Cli.over(c: Cli, move base: Config) -> Config {
     out
 }
 
-fn list_text(p: Plan) -> str {
+fn list_text(p: Plan, config: Config) -> str {
     let out = ""
+    let open = [m.id for m in p.mutants if m.ignored is .None]
+    let chosen: Set<u64> = Set.new()
+    for id in config.pick(p.mutants, open) { let _ = chosen.insert(id) }
+    let left_out = open.len() - chosen.len()
     for m in p.mutants {
+        if m.ignored is .None && !chosen.contains(m.id) { continue }
         let note = if m.ignored is .Some(why) { if why.is_empty() { " (ignored)" } else { " (ignored: $why)" } } else { "" }
-        out.push("${m.file}:${m.from.line}:${m.from.column} ${m.edit.mutator.name()} ${first_line(m.original)} -> ${if m.edit.replacement.trim().is_empty() { "(nothing)" } else { m.edit.replacement.trim() }}$note\n")
+        out.push("${m.file}:${m.from.line}:${m.from.column} ${m.edit.mutator.name()} ${m.change()}$note\n")
     }
-    out.push("${counted(p.mutants.len(), "mutant")} in ${counted(p.files.len(), "file")}\n")
+    out.push("${counted(p.mutants.len() - left_out, "mutant")} in ${counted(p.files.len(), "file")}${if left_out > 0 { ", and $left_out more left out by the limits" } else { "" }}\n")
     out
 }
 
@@ -84,20 +100,31 @@ fn act(c: Cli, start: str) -> u8
         return 0
     }
     let config = c.over(Config.read(settings)?)
+    if c.accept is .Some(reason) {
+        if reason.trim().is_empty() { fail Problem { message: "`--accept` needs a reason, for whoever reads it later" } }
+        if c.list || config.dry_run { fail Problem { message: "`--accept` has to test the mutants, so it can't be used with `--list` or a dry run" } }
+    }
     if c.list {
-        std.sys.Stdio.write_out(list_text(plan(start, config)?))?
+        std.sys.Stdio.write_out(list_text(plan(start, config)?, config))?
         return 0
     }
     let r = run(start, config, !c.quiet)?
     if config.dry_run {
         let held = if r.kept > 0 { ", and ${counted(r.kept, "result")} from earlier runs still ${if r.kept == 1 { "holds" } else { "hold" }}" } else { "" }
-        say("${counted(r.tests.len(), "test")} passed. ${counted(r.untested, "mutant")} to test$held")
+        say("${counted(r.tests.len(), "test")} passed. ${counted(r.untested, "mutant")} to test$held${if r.left_out > 0 { ", and ${r.left_out} more left out by the limits" } else { "" }}")
         return 0
+    }
+    if c.accept is .Some(reason) {
+        let done = r.accept(start, reason.trim().clone())?
+        if done.added > 0 { std.sys.Stdio.eprintln("Accepted ${counted(done.added, "mutant")} in $ACCEPTED_FILE") } else if done.unclear == 0 { std.sys.Stdio.eprintln("No mutant survived, so there is nothing to accept") }
+        if done.unclear > 0 { std.sys.Stdio.eprintln("${counted(done.unclear, "mutant")} can't be accepted, as the file has the same function twice. Use a comment instead") }
     }
     for name in config.reporters {
         if name == "text" {
             let colour = std.sys.Stdio.is_tty(1) && std.sys.Env.var_non_empty("NO_COLOR") is .None
             std.sys.Stdio.write_out(r.text_with(colour, config.text_reporter))?
+        } else if name == "github" {
+            std.sys.Stdio.write_out(r.github(folder_in_repo(Project.find(start)?.root)))?
         } else {
             let path = "${config.output}/mutation.${if name == "markdown" { "md" } else { name }}"
             std.sys.Fs.make_dir_all(std.path.join(start, config.output))?
@@ -106,7 +133,9 @@ fn act(c: Cli, start: str) -> u8
         }
     }
     if r.passes() { return 0 }
-    std.sys.Stdio.eprintln("The score is ${percent(r.tally("").score())}, below ${config.thresholds.fail_below}")
+    let (score, covered) = (r.tally("").score(), r.tally("").covered_score())
+    if !reaches(score, config.thresholds.fail_below) { std.sys.Stdio.eprintln("The score is ${percent(score)}, below ${config.thresholds.fail_below}") }
+    if !reaches(covered, config.thresholds.fail_below_covered) { std.sys.Stdio.eprintln("The score of covered code is ${percent(covered)}, below ${config.thresholds.fail_below_covered}") }
     1
 }
 

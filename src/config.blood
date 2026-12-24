@@ -21,6 +21,10 @@ pub struct Config {
     pub exclude_mutators: Vec<str> = []
     /// How much to change when `mutators` is empty: `basic`, `standard` or `complete`.
     pub level: str = "complete"
+    /// The most mutants to test on one line, in one file, and in all. 0 means no limit.
+    pub max_per_line: u64 = 0
+    pub max_per_file: u64 = 0
+    pub max_mutants: u64 = 0
     /// Calls to leave alone, with everything in their parentheses: `eprintln`, `log.*`.
     pub ignore_calls: Vec<str> = []
     /// Files, folders and patterns to leave out of the copies the tests run in.
@@ -39,9 +43,11 @@ pub struct Config {
     pub thresholds: Thresholds = Thresholds {}
     /// Go on after a test fails, to find every test that notices a mutant.
     pub disable_bail: bool = false
+    /// Look for tests that never notice a change. This also does what `disable_bail` does.
+    pub audit_tests: bool = false
     /// Stop after running the tests without changes.
     pub dry_run: bool = false
-    /// `text`, `json`, `html` and `markdown`.
+    /// `text`, `json`, `html`, `markdown` and `github`.
     pub reporters: Vec<str> = ["text"]
     pub text_reporter: TextReporter = TextReporter {}
     /// Where the reports that are files go.
@@ -56,13 +62,15 @@ pub struct Config {
     pub blood: str = "blood"
 }
 
-/// Scores in percent. `high` and `low` only pick colours. Below `break` the run fails.
+/// Scores in percent. `high` and `low` only pick colours. Below `break` the run fails, and with the
+/// score of covered code below `breakCovered` too.
 @derive(std.Json, Copy, Eq, Show)
 @std.Json(deny_unknown_fields: true)
 pub struct Thresholds {
     pub high: u64 = 80
     pub low: u64 = 60
     @std.Json(rename: "break") pub fail_below: u64 = 0
+    @std.Json(rename: "breakCovered") pub fail_below_covered: u64 = 0
 }
 
 /// What the `text` reporter shows.
@@ -104,13 +112,13 @@ pub fn Config.validate(c: Config) fails { Problem } {
     for name in c.mutators { let _ = known(name)? }
     for name in c.exclude_mutators { let _ = known(name)? }
     for r in c.reporters {
-        if !one_of(r, ["text", "json", "html", "markdown"]) { fail Problem { message: "there is no reporter called `$r`: use text, json, html or markdown" } }
+        if !one_of(r, ["text", "json", "html", "markdown", "github"]) { fail Problem { message: "there is no reporter called `$r`: use text, json, html, markdown or github" } }
     }
     let _ = level_named(c.level)?
     if c.timeout == 0 { fail Problem { message: "`timeout` has to be at least 1 second" } }
     if !(c.timeout_factor >= 1.0 && c.timeout_factor <= 1000.0) { fail Problem { message: "`timeoutFactor` has to be from 1 to 1000" } }
     let t = c.thresholds
-    if t.high > 100 || t.low > t.high || t.fail_below > 100 { fail Problem { message: "thresholds are percentages, and `low` can't be above `high`" } }
+    if t.high > 100 || t.low > t.high || t.fail_below > 100 || t.fail_below_covered > 100 { fail Problem { message: "thresholds are percentages, and `low` can't be above `high`" } }
 }
 
 fn level_named(name: str) -> Level fails { Problem } {

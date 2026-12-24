@@ -1,0 +1,21 @@
+/// Looks for tests that never notice a change.
+namespace pathogen
+
+/// A test that passed with every mutant it reaches, and how many of those other tests noticed.
+@derive(Eq, Show)
+pub struct IdleTest { pub name: str, pub reached: u64 }
+
+/// The idle ones among `names`. Every test that notices a mutant has to be in its verdict.
+///
+/// Only mutants that some test noticed say something about the others. Whether no test could
+/// notice a mutant that survived is a question of its own.
+fn idle_tests(names: Vec<str>, outcomes: Vec<Outcome>) -> Vec<IdleTest> {
+    let reached: Map<str, u64> = Map.new()
+    let useful: Set<str> = Set.new()
+    for o in outcomes {
+        if !(o.verdict.status is .Killed) { continue }
+        for t in o.verdict.covered_by { reached.insert(t.clone(), (reached.get(t) ?? 0) + 1) }
+        for t in o.verdict.killed_by { let _ = useful.insert(t.clone()) }
+    }
+    [IdleTest { name: n.clone(), reached: reached.get(n) ?? 0 } for n in names if reached.contains(n) && !useful.contains(n)]
+}

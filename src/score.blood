@@ -38,6 +38,9 @@ pub fn Tally.score(t: Tally) -> Option<u64> {
     if t.valid() == 0 { .None } else { .Some(t.detected() * 10_000 / t.valid()) }
 }
 
+/// The same without the mutants no test reaches: how good the tests are where there are any.
+pub fn Tally.covered_score(t: Tally) -> Option<u64> { Tally { killed: t.killed, timeout: t.timeout, survived: t.survived }.score() }
+
 /// `8333` as `83.33`.
 fn percent(score: Option<u64>) -> str {
     let .Some(n) = score else { return "n/a" }
@@ -52,8 +55,11 @@ pub fn Report.tally(r: Report, file: str) -> Tally {
     t
 }
 
-/// Whether the score is at least the `break` threshold. A run with nothing to score passes.
+/// Whether a score is at least `limit` percent. With nothing to score it is.
+fn reaches(score: Option<u64>, limit: u64) -> bool { (score ?? 10_000) >= limit * 100 }
+
+/// Whether both scores are at least what the thresholds ask for.
 pub fn Report.passes(r: Report) -> bool {
-    let .Some(n) = r.tally("").score() else { return true }
-    n >= r.thresholds.fail_below * 100
+    let t = r.tally("")
+    reaches(t.score(), r.thresholds.fail_below) && reaches(t.covered_score(), r.thresholds.fail_below_covered)
 }

@@ -1,0 +1,57 @@
+namespace pathogen
+
+fn on_line(id: u64, file: str, line: u64, key: str) -> Mutant {
+    let m = quick_mutant(id, file, key)
+    m.from.line = line
+    m
+}
+
+/// a.blood has two mutants on line 1 and three on others, b.blood has one.
+fn some() -> Vec<Mutant> {
+    [on_line(0, "a", 1, "5"), on_line(1, "a", 1, "4"), on_line(2, "a", 2, "3"), on_line(3, "a", 3, "2"), on_line(4, "a", 4, "1"), on_line(5, "b", 1, "9")]
+}
+
+test "limits per line, per file and in all" {
+    let all: Vec<u64> = [0, 1, 2, 3, 4, 5]
+    assert Config {}.pick(some(), all) == all && !Config {}.has_limits()
+    assert Config { max_per_line: 1 }.pick(some(), all) == [1, 2, 3, 4, 5]
+    assert Config { max_per_file: 2 }.pick(some(), all) == [3, 4, 5]
+    let crowd = [on_line(i, "a", 1, "$i") for i in 0..4]
+    assert Config { max_per_line: 2 }.pick(crowd, [0, 1, 2, 3]) == [0, 1]
+    // Both files get a turn before one gets another.
+    assert Config { max_mutants: 2 }.pick(some(), all) == [4, 5] && Config { max_mutants: 3 }.pick(some(), all) == [3, 4, 5]
+    assert Config { max_mutants: 9 }.pick(some(), all) == all
+    assert Config { max_per_line: 1, max_per_file: 4, max_mutants: 4 }.pick(some(), all) == [2, 3, 4, 5]
+}
+
+test "only mutants that are left to test count towards the limits" {
+    assert Config { max_per_line: 1 }.pick(some(), [0, 5]) == [0, 5]
+    assert Config { max_mutants: 1 }.pick(some(), [0, 1]) == [1] && Config { max_mutants: 1 }.pick(some(), []).is_empty()
+}
+
+test "mutants without a key have a place in the order too" {
+    let twins: Vec<Mutant> = [on_line(0, "a", 1, ""), on_line(1, "a", 1, ""), on_line(2, "a", 2, "")]
+    let once = Config { max_mutants: 1 }.pick(twins, [0, 1, 2])
+    assert once.len() == 1 && once == Config { max_mutants: 1 }.pick(twins, [2, 1, 0])
+}
+
+test "a run with a limit says how many it left out, and the next goes on" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c = project(root, CODE)?
+        c.max_mutants = 2
+        c.incremental = true
+        let first = run(root, c, false)?
+        assert first.outcomes.len() == 2 && first.left_out == 3 && first.kept == 0
+        let second = run(root, c, false)?
+        assert second.outcomes.len() == 4 && second.left_out == 1 && second.kept == 2
+        let third = run(root, c, false)?
+        assert third.outcomes.len() == 5 && third.left_out == 0 && third.kept == 4
+        c.incremental = false
+        c.dry_run = true
+        let dry = run(root, c, false)?
+        assert dry.untested == 2 && dry.left_out == 3
+    }
+}

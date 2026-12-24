@@ -208,15 +208,15 @@ fn Verdict.with_passed(v: Verdict, passed: Vec<str>, now: Baseline) -> Verdict {
 }
 
 /// What to do about each mutant, by id. One that isn't in it has to be tested.
-fn Past.steps(past: Past, mutants: Vec<Mutant>, keys: Vec<str>, run: PastRun, now: Baseline) -> Map<u64, Step> {
+fn Past.steps(past: Past, mutants: Vec<Mutant>, run: PastRun, now: Baseline) -> Map<u64, Step> {
     let known: Map<str, u64> = Map.new()
     for i in 0..past.results.len() { known.insert("${past.results[i].file}\n${past.results[i].key}", i) }
     let since = [r.since(run, now) for r in past.runs]
     let out: Map<u64, Step> = Map.new()
     for m in mutants {
         if m.ignored is .Some(_) { continue }
-        let key = "${m.file}\n${keys[m.id]}"
-        if keys[m.id].is_empty() || !known.contains(key) { continue }
+        let key = "${m.file}\n${m.key}"
+        if m.key.is_empty() || !known.contains(key) { continue }
         let r = past.results[known.get(key) ?? 0]
         out.insert(m.id, step(r, past.runs[r.run], since[r.run], now, run))
     }
@@ -229,7 +229,7 @@ fn positions(place: Map<str, u64>, names: Vec<str>) -> Vec<u64> { [place.get(n) 
 ///
 /// `present` has every mutant there is in the files the run looked at, also if it wasn't tested.
 /// For files it didn't look at, everything stays.
-fn Past.updated(past: Past, run: PastRun, mutants: Vec<Mutant>, keys: Vec<str>, verdicts: Map<u64, Verdict>, sources: Vec<str>, present: Map<str, Set<str>>) -> Past {
+fn Past.updated(past: Past, run: PastRun, mutants: Vec<Mutant>, verdicts: Map<u64, Verdict>, sources: Vec<str>, present: Map<str, Set<str>>) -> Past {
     let place: Map<str, u64> = Map.new()
     for i in 0..run.tests.len() { place.insert(run.tests[i].name.clone(), i) }
     // Until the end, `run` is one past the old ones.
@@ -239,10 +239,10 @@ fn Past.updated(past: Past, run: PastRun, mutants: Vec<Mutant>, keys: Vec<str>, 
     for m in mutants {
         if !verdicts.contains(m.id) { continue }
         let v = verdicts.get(m.id) ?? Verdict.plain(.Ignored, "")
-        if keys[m.id].is_empty() || v.status is .RuntimeError | .Ignored { continue }
-        let _ = done.insert("${m.file}\n${keys[m.id]}")
+        if m.key.is_empty() || v.status is .RuntimeError | .Ignored { continue }
+        let _ = done.insert("${m.file}\n${m.key}")
         results.push(PastResult {
-            file: m.file.clone(), key: keys[m.id].clone(), run: here, status: status_name(v.status)
+            file: m.file.clone(), key: m.key.clone(), run: here, status: status_name(v.status)
             killed_by: positions(place, v.killed_by), covered_by: positions(place, v.covered_by), reason: v.reason.clone()
         })
     }

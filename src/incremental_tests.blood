@@ -84,7 +84,7 @@ test "what new tests say is added to what the old ones said" {
 
 fn keys_of(code: str) -> Vec<str> fails { LexError, BadDirective } {
     let s = Source.parse("a.blood", code)?
-    s.keys(s.mutants(0)?)
+    [m.key.clone() for m in s.mutants(0)?]
 }
 
 test "a mutant keeps its key while its own function stays the same" {
@@ -106,9 +106,9 @@ test "mutants that can't be told apart have no key" {
     assert keys.len() == 6 && [k.is_empty() for k in keys] == [true, true, true, true, false, false]
 }
 
-fn quick_mutant(id: u64, file: str) -> Mutant {
+fn quick_mutant(id: u64, file: str, key: str) -> Mutant {
     let here = Position { line: 1, column: 1 }
-    Mutant { id, file: file.clone(), edit: Edit { mutator: .BooleanLiteral, lo: 0, hi: 1, replacement: "" }, from: here, to: here, original: "", ignored: .None }
+    Mutant { id, file: file.clone(), edit: Edit { mutator: .BooleanLiteral, lo: 0, hi: 1, replacement: "" }, from: here, to: here, original: "", ignored: .None, key: key.clone() }
 }
 
 test "results of files a run didn't look at stay, and those of code that's gone don't" {
@@ -128,7 +128,7 @@ test "results of files a run didn't look at stay, and those of code that's gone 
     let present: Map<str, Set<str>> = Map.new()
     present.insert("f", there)
     let run = past_run([("a", "1"), ("b", "5")])
-    let new = old.updated(run, [quick_mutant(0, "f"), quick_mutant(1, "f")], ["again", "bad"], verdicts, ["f", "kept"], present)
+    let new = old.updated(run, [quick_mutant(0, "f", "again"), quick_mutant(1, "f", "bad")], verdicts, ["f", "kept"], present)
     assert ["${r.file} ${r.key} ${r.status} ${r.run}" for r in new.results] == ["f again Killed 0", "kept k Survived 1"]
     assert new.results[0].killed_by == [1] && new.runs == [run, before()]
 }
@@ -207,9 +207,9 @@ test "a change that didn't compile is tested again after any change to the code"
         let c = project(root, CODE)?
         c.mutate = ["b.blood"]
         c.incremental = true
-        assert verdicts(run(root, c, false)?) == ["CompileError", "CompileError"] && run(root, c, false)?.kept == 2
+        assert verdicts(run(root, c, false)?) == ["CompileError"] && run(root, c, false)?.kept == 1
         put(root, "c.blood", "namespace a\n")?
-        assert run(root, c, false)?.kept == 0 && run(root, c, false)?.kept == 2
+        assert run(root, c, false)?.kept == 0 && run(root, c, false)?.kept == 1
         put(root, "package.blood", "Package { name: \"a\", version: \"2\" }")?
         assert run(root, c, false)?.kept == 0
     }

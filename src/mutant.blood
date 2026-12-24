@@ -12,6 +12,9 @@ pub struct Mutant {
     pub original: str
     /// Why a comment or a setting leaves this one out, if it does.
     pub ignored: Option<str>
+    /// Names it by the function it's in and its place there, so it stays the same when other code
+    /// changes. `""` if another mutant of the file has the same one.
+    pub key: str
 }
 
 /// The text with one change made.
@@ -108,7 +111,27 @@ pub fn Source.mutants(s: Source, first: u64) -> Vec<Mutant> fails { BadDirective
             original: s.text[e.lo..e.hi].clone()
             ignored: why_ignored(directives, from.line, e.mutator, { line => next_code_line(s, line) })
             edit: e.clone()
+            key: ""
         })
     }
+    let keys = s.keys(out)
+    for i in 0..out.len() { out[i].key = keys[i].clone() }
     out
+}
+
+/// The keys of every mutant of the file, whatever the settings.
+fn Source.key_set(s: Source) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for m in s.mutants(0) ?? [] { let _ = out.insert(m.key.clone()) }
+    out
+}
+
+/// What it changes, on one line: `>= -> >`.
+fn Mutant.change(m: Mutant) -> str {
+    "${first_line(m.original)} -> ${if m.edit.replacement.trim().is_empty() { "(nothing)" } else { m.edit.replacement.trim() }}"
+}
+
+/// Whether `m` does what `body` does already. In `{ true }` the value is the whole body.
+fn Mutant.does_same(body: Mutant, m: Mutant) -> bool {
+    m.edit.lo >= body.edit.lo && m.edit.hi <= body.edit.hi && m.original == body.original.trim() && m.edit.replacement.trim() == body.edit.replacement.trim()
 }

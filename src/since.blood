@@ -15,6 +15,11 @@ fn git(dir: str, args: [str]) -> str needs { std.sys.Process } fails { Problem }
     out.stdout.clone()
 }
 
+/// Where `dir` is in its Git repository, as `packages/a/`. `""` for the top, or without Git.
+fn folder_in_repo(dir: str) -> str needs { std.sys.Process } {
+    try { git(dir, ["rev-parse", "--show-prefix"])?.trim_end().clone() } catch { Problem { .. } => "" }
+}
+
 /// The number at the start of `text`.
 fn leading_number(text: str) -> u64 {
     let end: u64 = 0

@@ -79,7 +79,7 @@ test "settings choose the files, lines and mutators" {
         let root = t.path()
         let c = project(root, CODE)?
         let all = plan(root, c)?
-        assert all.files.len() == 2 && all.mutants.len() == 6
+        assert all.files.len() == 2 && all.mutants.len() == 5
         for i in 0..all.mutants.len() { assert all.mutants[i].id == i }
         c.exclude = ["./a.blood"]
         assert plan(root, c)?.files.len() == 1
@@ -139,11 +139,11 @@ test "a change no test reaches is compiled as well" {
         let c = project(root, CODE)?
         c.mutate = ["b.blood"]
         let r = run(root, c, false)?
-        assert [status_name(o.verdict.status) for o in r.outcomes] == ["CompileError", "CompileError"]
+        assert [status_name(o.verdict.status) for o in r.outcomes] == ["CompileError"]
         std.sys.write_text("$root/b.blood", "namespace a\nfn no() -> u64 { 7 }\n")?
-        assert [status_name(o.verdict.status) for o in run(root, c, false)?.outcomes] == ["NoCoverage", "NoCoverage"]
+        assert [status_name(o.verdict.status) for o in run(root, c, false)?.outcomes] == ["NoCoverage", "NoCoverage", "NoCoverage"]
         std.sys.write_text("$root/b.blood", "namespace a\nfn no() -> bool { true }\n")?
-        assert plan(root, c)?.mutants.len() == 2 && command_in(root, ["-q", "--blood", "$root/blood.sh"]) == 2
+        assert plan(root, c)?.mutants.len() == 1 && command_in(root, ["-q", "--blood", "$root/blood.sh"]) == 2
     }
 }
 
@@ -160,6 +160,19 @@ test "a request to stop wins over other problems" {
     assert q.problem == STOPPED
 }
 
+test "a value that is the whole body changes once" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        put(root, "package.blood", "Package { name: \"a\" }")?
+        put(root, "a.blood", "namespace a\nfn f() -> u8 { 0 }\nfn g() -> bool { true }\nfn h() -> u8 {\n    7\n}\n")?
+        assert ["${m.edit.mutator.name()} ${m.edit.replacement.trim()}" for m in plan(root, Config {})?.mutants] == ["FunctionBody 1", "FunctionBody false", "FunctionBody 0", "FunctionBody 1", "IntegerLiteral 8"]
+        // Without the first, the other one is there.
+        assert ["${m.edit.mutator.name()} ${m.edit.replacement.trim()}" for m in plan(root, Config { exclude_mutators: ["FunctionBody"] })?.mutants] == ["IntegerLiteral 1", "BooleanLiteral false", "IntegerLiteral 8"]
+    }
+}
+
 test "patterns choose and leave out files" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.new()?
@@ -171,7 +184,7 @@ test "patterns choose and leave out files" {
         c.mutate = ["!a.blood"]
         assert [f.path.clone() for f in plan(root, c)?.files] == ["b.blood"]
         c.mutate = ["{a,b}.blood:1-2"]
-        assert plan(root, c)?.mutants.len() == 4
+        assert plan(root, c)?.mutants.len() == 3
         c.mutate = []
         c.exclude = ["{b,c}.blood"]
         assert [f.path.clone() for f in plan(root, c)?.files] == ["a.blood"]
@@ -210,7 +223,7 @@ test "each mutant is taken out again before the next" {
         defer std.r#test.TempDir.close_quiet(move t)
         let c = project(t.path(), CODE)?
         c.workers = 1
-        assert verdicts(run(t.path(), c, false)?) == ["Killed", "Killed", "Survived", "Killed", "CompileError", "CompileError"]
+        assert verdicts(run(t.path(), c, false)?) == ["Killed", "Killed", "Survived", "Killed", "CompileError"]
     }
 }
 
@@ -349,7 +362,7 @@ test "calls the settings name are left alone" {
         c.mutate = ["a.blood"]
         assert plan(root, c)?.mutants.all({ m => m.ignored is .None })
         c.ignore_calls = ["log.*"]
-        assert [m.ignored.clone() ?? "-" for m in plan(root, c)?.mutants] == ["-", "in a call to log.info", "in a call to log.info", "-"]
+        assert [m.ignored.clone() ?? "-" for m in plan(root, c)?.mutants] == ["-", "in a call to log.info", "in a call to log.info", "-", "-"]
     }
 }
 
@@ -389,7 +402,7 @@ test "reports in the current folder don't keep it from being copied" {
         put(root, "workspace.blood", "Workspace { members: [\"m\"] }")?
         let c = project("$root/m", CODE)?
         c.output = "."
-        assert run("$root/m", c, false)?.outcomes.len() == 6
+        assert run("$root/m", c, false)?.outcomes.len() == 5
     }
 }
 

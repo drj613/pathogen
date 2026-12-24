@@ -118,13 +118,16 @@ fn marked(text: str, mark: str) -> str {
     out
 }
 
-/// The changed lines before and after.
-fn difference(s: Source, m: Mutant, colour: bool) -> str {
+/// The lines a mutant changes, before and after.
+fn changed_lines(s: Source, m: Mutant) -> (str, str) {
     let lo = s.lines[m.from.line - 1]
     let hi = if m.to.line < s.lines.len() { s.lines[m.to.line] - 1 } else { s.text.len() }
-    let new = "${s.text[lo..m.edit.lo]}${m.edit.replacement}${s.text[m.edit.hi..hi]}"
-    let old = marked(s.text[lo..hi], "-")
-    "${paint(old, .Red, colour)}${paint(marked(new, "+"), .Green, colour)}"
+    (s.text[lo..hi].clone(), "${s.text[lo..m.edit.lo]}${m.edit.replacement}${s.text[m.edit.hi..hi]}")
+}
+
+fn difference(s: Source, m: Mutant, colour: bool) -> str {
+    let (old, new) = changed_lines(s, m)
+    "${paint(marked(old, "-"), .Red, colour)}${paint(marked(new, "+"), .Green, colour)}"
 }
 
 fn score_colour(score: Option<u64>, t: Thresholds) -> Colour {
@@ -141,8 +144,9 @@ fn pad(text: str, width: u64, left: bool) -> str {
 
 fn row(name: str, width: u64, t: Tally, limits: Thresholds, colour: bool) -> str {
     let score = paint(pad(percent(t.score()), 7, true), score_colour(t.score(), limits), colour)
+    let covered = paint(pad(percent(t.covered_score()), 9, true), score_colour(t.covered_score(), limits), colour)
     let counts = [t.killed, t.timeout, t.survived, t.no_coverage, t.errors, t.ignored]
-    let out = "${pad(name, width, false)} $score"
+    let out = "${pad(name, width, false)} $score$covered"
     for n in counts { out.push(pad("$n", 9, true)) }
     out.push("\n")
     out
@@ -157,7 +161,12 @@ pub fn Report.text_with(r: Report, colour: bool, show: TextReporter) -> str {
     if show.table { out.push(r.table(colour, show.skip_full)) }
     let bare = [f.path.clone() for f in r.files if r.tally(f.path).is_bare()]
     if !bare.is_empty() { out.push("\nNo test reaches any mutant in ${std.text.join(bare, ", ")}\n") }
-    out.push("\n${counted(r.tally("").valid(), "mutant")} scored in ${r.elapsed_ms / 1000}.${r.elapsed_ms / 100 % 10} s${if r.kept > 0 { ", ${r.kept} of them from earlier runs" } else { "" }}\n")
+    if r.audited {
+        out.push("\nTests that never noticed a change: ${if r.idle.is_empty() { "none" } else { "${r.idle.len()}" }}\n")
+        for t in r.idle { out.push("  ${t.name} reaches ${counted(t.reached, "change")} that other tests noticed\n") }
+    }
+    if r.left_out > 0 { out.push("\nThe limits left out ${counted(r.left_out, "more mutant")}\n") }
+    out.push("\n${counted(r.tally("").valid(), "mutant")} scored in ${r.elapsed_ms / 1000}.${r.elapsed_ms / 100 % 10} s${if r.kept > 0 { ". ${counted(r.kept, "result")} from earlier runs still ${if r.kept == 1 { "holds" } else { "hold" }}" } else { "" }}\n")
     out
 }
 
@@ -187,7 +196,7 @@ fn Report.table(r: Report, colour: bool, skip_full: bool) -> str {
     let width: u64 = 9
     for f in r.files { width = std.num.max(width, f.path.len()) }
     let head = "${pad("File", width, false)}   Score"
-    for h in ["Killed", "Timeout", "Survived", "No cov", "Errors", "Ignored"] { head.push(pad(h, 9, true)) }
+    for h in ["Covered", "Killed", "Timeout", "Survived", "No cov", "Errors", "Ignored"] { head.push(pad(h, 9, true)) }
     out.push("${paint(head, .Bold, colour)}\n")
     out.push(row("All files", width, r.tally(""), r.thresholds, colour))
     for f in r.files {
@@ -199,14 +208,14 @@ fn Report.table(r: Report, colour: bool, skip_full: bool) -> str {
 
 /// For a pull request or the summary of a CI job: a table, then the mutants the tests missed.
 pub fn Report.markdown(r: Report) -> str {
-    let out = "# Mutation score: ${percent(r.tally("").score())}\n\n| File | Score | Killed | Timeout | Survived | No coverage | Errors | Ignored |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+    let out = "# Mutation score: ${percent(r.tally("").score())}\n\n| File | Score | Covered | Killed | Timeout | Survived | No coverage | Errors | Ignored |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n"
     // `""` stands for all of them.
     let names: Vec<str> = [""]
     for f in r.files { names.push(f.path.clone()) }
     for name in names {
         let t = r.tally(name)
         if !name.is_empty() && t.valid() + t.errors + t.ignored == 0 { continue }
-        out.push("| ${if name.is_empty() { "All files" } else { name.replace("|", "\\|") }} | ${percent(t.score())} | ${t.killed} | ${t.timeout} | ${t.survived} | ${t.no_coverage} | ${t.errors} | ${t.ignored} |\n")
+        out.push("| ${if name.is_empty() { "All files" } else { name.replace("|", "\\|") }} | ${percent(t.score())} | ${percent(t.covered_score())} | ${t.killed} | ${t.timeout} | ${t.survived} | ${t.no_coverage} | ${t.errors} | ${t.ignored} |\n")
     }
     for f in r.files {
         let t = r.tally(f.path)
@@ -222,6 +231,42 @@ pub fn Report.markdown(r: Report) -> str {
             out.push("\nLine ${m.from.line}, ${m.edit.mutator.name()}, $what:\n\n${fence}diff\n$change$fence\n")
         }
         out.push("\n</details>\n")
+    }
+    if !r.idle.is_empty() {
+        out.push("\n<details>\n<summary>${counted(r.idle.len(), "test")} never noticed a change</summary>\n\n")
+        for t in r.idle { out.push("- `${t.name.replace("`", "'")}` reaches ${counted(t.reached, "change")} that other tests noticed\n") }
+        out.push("\n</details>\n")
+    }
+    if r.left_out > 0 { out.push("\nThe limits left out ${counted(r.left_out, "more mutant")}.\n") }
+    out
+}
+
+/// Text in a GitHub workflow command. A property also can't have `:` and `,`.
+fn escaped(text: str, property: bool) -> str {
+    let out = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    if property { out.replace(":", "%3A").replace(",", "%2C") } else { out }
+}
+
+/// What GitHub Actions shows as warnings on the changed lines of a pull request. `folder` is where
+/// the project is in its repository.
+///
+/// GitHub shows only the first ten of a step, so there's one for each line, not for each mutant.
+pub fn Report.github(r: Report, folder: str) -> str {
+    let out = ""
+    for f in r.files {
+        let missed = [o.clone() for o in r.outcomes if o.mutant.file == f.path && o.verdict.status is .Survived | .NoCoverage]
+        let i: u64 = 0
+        while i < missed.len() {
+            let line = missed[i].mutant.from.line
+            let changes: Vec<str> = []
+            while i < missed.len() && missed[i].mutant.from.line == line {
+                let m = missed[i].mutant
+                changes.push("${m.edit.mutator.name()}: ${m.change()}${if missed[i].verdict.status is .NoCoverage { " (no test gets here)" } else { "" }}")
+                i += 1
+            }
+            let title = "No test notices ${if changes.len() == 1 { "this change" } else { "these ${changes.len()} changes" }}"
+            out.push("::warning file=${escaped("$folder${f.path}", true)},line=$line,title=$title::${escaped(std.text.join(changes, "\n"), false)}\n")
+        }
     }
     out
 }

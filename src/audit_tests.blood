@@ -1,0 +1,29 @@
+namespace pathogen
+
+test "a test is idle if only others notice what it reaches" {
+    let r = sample()?
+    let killed = Verdict { status: .Killed, killed_by: ["a"], covered_by: ["a", "b", "c"], reason: "" }
+    let by_c = Verdict { status: .Killed, killed_by: ["c"], covered_by: ["b", "c"], reason: "" }
+    let survived = Verdict { status: .Survived, killed_by: [], covered_by: ["d"], reason: "" }
+    let m = r.outcomes[0].mutant.clone()
+    let outcomes = [Outcome { mutant: m.clone(), verdict: v.clone() } for v in [killed, by_c, survived]]
+    // Nothing is known about `d`, which reaches only what nobody noticed, nor about `e`.
+    assert idle_tests(["a", "b", "c", "d", "e"], outcomes) == [IdleTest { name: "b", reached: 2 }]
+}
+
+test "an audit runs every test, but only looks at whole projects" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c = project(root, CODE)?
+        c.mutate = ["a.blood:4"]
+        c.audit_tests = true
+        put(root, "blood.sh.log", "")?
+        let r = run(root, c, false)?
+        assert r.audited && r.idle.is_empty() && !std.sys.Fs.read_text("$root/blood.sh.log")?.contains("--fail-fast")
+        c.max_mutants = 1
+        put(root, "blood.sh.log", "")?
+        assert !run(root, c, false)?.audited && std.sys.Fs.read_text("$root/blood.sh.log")?.contains("--fail-fast")
+    }
+}

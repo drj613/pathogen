@@ -1,0 +1,69 @@
+namespace pathogen
+
+test "accepted mutants no longer count, until their function changes" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c = project(root, CODE)?
+        c.mutate = ["a.blood"]
+        let r = run(root, c, false)?
+        assert verdicts(r) == ["Killed", "Killed", "Survived", "Killed"]
+        let done = r.accept(root, "it's unused")?
+        assert done.added == 1 && done.unclear == 0
+        assert verdicts(r) == ["Killed", "Killed", "Ignored", "Killed"] && r.outcomes[2].verdict.reason == "accepted: it's unused"
+        let list = AcceptedList.read("$root/$ACCEPTED_FILE")?.accepted
+        assert list.len() == 1 && list[0].before == "let on = true" && list[0].after == "let on = false" && list[0].mutator == "BooleanLiteral" && list[0].file == "a.blood"
+        assert verdicts(run(root, c, false)?) == ["Killed", "Killed", "Ignored", "Killed"] && plan(root, c)?.outdated == 0
+        // A change elsewhere in the file doesn't matter.
+        put(root, "a.blood", "$CODE\nfn more() -> bool { true }\n")?
+        assert plan(root, c)?.mutants[2].ignored is .Some("accepted: it's unused") && plan(root, c)?.outdated == 0
+        // The settings may leave it out. It's still there.
+        c.mutators = ["FunctionBody"]
+        assert plan(root, c)?.outdated == 0
+        c.mutators = []
+        c.mutate = ["b.blood"]
+        assert plan(root, c)?.outdated == 0
+        c.mutate = ["a.blood"]
+        put(root, "a.blood", CODE.replace("let on", "let off"))?
+        assert plan(root, c)?.outdated == 1
+        assert plan(root, c)?.mutants.all({ m => m.ignored is .None })
+        // Accepting drops what's gone.
+        let again = run(root, c, false)?
+        let _ = again.accept(root, "still unused")?
+        assert [a.reason.clone() for a in AcceptedList.read("$root/$ACCEPTED_FILE")?.accepted] == ["still unused"]
+        // Also if there's nothing to add.
+        put(root, "a.blood", CODE.replace("    let on = true\n", ""))?
+        let last = run(root, c, false)?
+        assert last.accept(root, "none")?.added == 0 && AcceptedList.read("$root/$ACCEPTED_FILE")?.accepted.is_empty()
+    }
+}
+
+test "mutants that can't be told apart can't be accepted" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c = project(root, "$CODE\nimpl A for B { fn f() { let x = true } }\nimpl A for C { fn f() { let x = true } }\n")?
+        c.mutate = ["a.blood"]
+        c.mutators = ["BooleanLiteral"]
+        let r = run(root, c, false)?
+        let done = r.accept(root, "why")?
+        assert done.added == 1 && done.unclear == 2
+    }
+}
+
+test "accepting needs a reason and a run" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let _ = project(root, CODE)?
+        let wrong: Vec<Vec<str>> = [["--accept", " "], ["--accept", "why", "--list"], ["--accept", "why", "--dry-run"]]
+        for args in wrong { assert command_in(root, args) == 2 }
+        assert !std.sys.Fs.exists("$root/$ACCEPTED_FILE")?
+        assert command_in(root, ["-q", "--blood", "$root/blood.sh", "--accept", "why"]) == 0 && std.sys.Fs.exists("$root/$ACCEPTED_FILE")?
+        put(root, ACCEPTED_FILE, "{")?
+        assert command_in(root, ["--list"]) == 2
+    }
+}

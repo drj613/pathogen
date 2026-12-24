@@ -19,14 +19,22 @@ pub enum Mutator {
     CallStatement
     /// The condition of an `if` to `true` and to `false`, that of a `while` to `false`.
     ConditionalExpression
+    /// A `return` that isn't the end of the function, to nothing.
+    EarlyReturn
     /// `==` and `!=`, and each of `<`, `<=`, `>`, `>=` to its neighbour and its opposite.
     EqualityOperator
     /// `a ?? b` to `b`.
     FallbackOperator
     /// A function's whole body to a plain value of its return type.
     FunctionBody
+    /// A whole number to the next one.
+    IntegerLiteral
+    /// `a && b` and `a || b` to `a` and to `b`.
+    LogicalOperand
     /// `&&` and `||`.
     LogicalOperator
+    /// An arm of a `match` or `catch` that has another one for everything else, to nothing.
+    MatchArm
     /// `min` and `max`, `starts_with` and `ends_with`, and other pairs of opposites.
     MethodCall
     /// `a..b` and `a..=b` in the header of a `for`.
@@ -37,10 +45,10 @@ pub enum Mutator {
     UnaryOperator
 }
 
-pub const MUTATORS: [Mutator; 16] = [
+pub const MUTATORS: [Mutator; 20] = [
     .ArithmeticOperator, .AssignmentOperator, .ArrayLiteral, .BitwiseOperator, .BlockStatement, .BooleanLiteral,
-    .CallStatement, .ConditionalExpression, .EqualityOperator, .FallbackOperator, .FunctionBody, .LogicalOperator,
-    .MethodCall, .RangeBound, .StringLiteral, .UnaryOperator,
+    .CallStatement, .ConditionalExpression, .EarlyReturn, .EqualityOperator, .FallbackOperator, .FunctionBody,
+    .IntegerLiteral, .LogicalOperand, .LogicalOperator, .MatchArm, .MethodCall, .RangeBound, .StringLiteral, .UnaryOperator,
 ]
 
 pub fn Mutator.name(m: Mutator) -> str {
@@ -55,7 +63,7 @@ pub enum Level {
     Basic
     /// What's likely to be a real mistake.
     Standard
-    /// Everything, also texts, lists and method names, which tests often leave alone on purpose.
+    /// Everything, also numbers, texts, lists and method names, which tests often leave alone on purpose.
     Complete
 }
 
@@ -65,7 +73,7 @@ fn Level.name(l: Level) -> str { match l { .Basic => "basic", .Standard => "stan
 pub fn Mutator.level(m: Mutator) -> Level {
     match m {
         .ArithmeticOperator | .BitwiseOperator | .BlockStatement | .FallbackOperator | .FunctionBody | .LogicalOperator => .Basic
-        .MethodCall | .StringLiteral | .ArrayLiteral => .Complete
+        .MethodCall | .IntegerLiteral | .StringLiteral | .ArrayLiteral => .Complete
         _ => .Standard
     }
 }
@@ -180,8 +188,8 @@ fn in_pattern(s: Source, at: u64, lo: u64, hi: u64) -> bool {
     false
 }
 
-/// The first token of the left side of the operator at `at`.
-fn left_side(s: Source, at: u64, lo: u64) -> u64 {
+/// The first token of the left side of the operator at `at`. The words in `stops` end it too.
+fn left_side(s: Source, at: u64, lo: u64, stops: [str]) -> u64 {
     let i = at
     while i > lo {
         let p = i - 1
@@ -189,12 +197,98 @@ fn left_side(s: Source, at: u64, lo: u64) -> u64 {
         let ends = s.mates[p] == p && s.tokens[p].kind is .Punct && one_of(w, [",", ";", ":", "=", "=>", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "??"])
         let opens = s.mates[p] > p
         let leads = s.tokens[p].kind is .Word && one_of(w, LEADING) && !one_of(w, ["is", "view", "try", "match"])
-        if ends || opens || leads { break }
+        if ends || opens || leads || one_of(w, stops) { break }
         // The line starts here, unless it goes on from the one above.
         if s.tokens[i].newline && i < at && !(s.tokens[i].kind is .Punct && !one_of(s.word(i), ["(", "[", "{", "!"])) { break }
         i = s.mates[p]
     }
     i
+}
+
+/// The token after the right side of the `&&` or `||` at `at`, which `stops` end. `header` says
+/// that a `{` does too, as in `if a && b {`.
+fn right_side(s: Source, at: u64, hi: u64, stops: [str], header: bool) -> u64 {
+    let i = at + 1
+    while i < hi {
+        let w = s.word(i)
+        if one_of(w, [",", ";", ")", "]", "}", "=", "=>", "??"]) || one_of(w, stops) || (header && w == "{") { break }
+        if i > at + 1 {
+            if one_of(w, ["for", "if", "else"]) { break }
+            let goes_on = s.tokens[i].kind is .Punct && !one_of(w, ["(", "[", "{", "!"]) && !starts_arm(s, i, hi)
+            if s.tokens[i].newline && ends_value(s, i - 1) && !goes_on { break }
+        }
+        i = s.skip(i)
+    }
+    i
+}
+
+/// Whether the `is` at `i` gives names to parts of the value.
+fn binds(s: Source, i: u64) -> bool {
+    let p = i + 1
+    while s.tokens[p].kind is .Word || s.word(p) == "." { p += 1 }
+    s.word(p) == "(" || s.word(p) == "|" || (s.word(p) == "{" && s.word(s.mates[p] + 1) == "{")
+}
+
+/// Whether the tokens from `lo` to before `hi` give names that the code after them may use.
+fn has_names(s: Source, lo: u64, hi: u64) -> bool {
+    let i = lo
+    while i < hi {
+        if s.word(i) == "is" {
+            i += 1
+            while i < hi && (s.tokens[i].kind is .Word || s.word(i) == "." || s.word(i) == "|") { i += 1 }
+            if i < hi && (s.word(i) == "(" || s.word(i) == "{") { return true }
+        } else { i = s.skip(i) }
+    }
+    false
+}
+
+/// Whether an arm of a `match` can start at token `i`: its `=>` has to follow before the line ends.
+fn starts_arm(s: Source, i: u64, hi: u64) -> bool {
+    let k = i
+    while k < hi {
+        let w = s.word(k)
+        if w == "=>" { return k > i }
+        if k > i && s.tokens[k].newline && w != "|" && s.word(k - 1) != "|" { return false }
+        if one_of(w, [",", ";", "=", "}"]) { return false }
+        k = s.skip(k)
+    }
+    false
+}
+
+/// An arm of a `match`: its first token, that of its value, the one after its value, and the one
+/// after its comma if it has one.
+@derive(Copy)
+struct Arm { lo: u64, value: u64, end: u64, next: u64 }
+
+/// The arms between the `{` at `open` and its `}`. None if they can't be told apart.
+fn arms(s: Source, open: u64) -> Vec<Arm> {
+    let close = s.mates[open]
+    let out: Vec<Arm> = []
+    let i = open + 1
+    while i < close {
+        let lo = i
+        while i < close && s.word(i) != "=>" { i = s.skip(i) }
+        if i >= close { return [] }
+        let value = i + 1
+        i = value
+        while i < close {
+            // The comma of `Map<str, u64>` is no end.
+            if s.word(i) == "," && (i + 1 == close || starts_arm(s, i + 1, close)) { break }
+            if i > value && s.tokens[i].newline && starts_arm(s, i, close) { break }
+            i = s.skip(i)
+        }
+        let end = i
+        if i < close && s.word(i) == "," { i += 1 }
+        out.push(Arm { lo, value, end, next: i })
+    }
+    out
+}
+
+/// Whether the arm takes everything: `_ => ..` or `other => ..`.
+fn Arm.takes_all(a: Arm, s: Source) -> bool {
+    let w = s.word(a.lo)
+    let c = w.byte(0)
+    a.value == a.lo + 2 && s.tokens[a.lo].kind is .Word && (c == '_' || (c >= 'a' && c <= 'z')) && w != "true" && w != "false"
 }
 
 /// Where the condition that starts at `from` ends, or `.None` if it isn't one that can be replaced.
@@ -204,10 +298,7 @@ fn condition_end(s: Source, from: u64, hi: u64) -> Option<u64> {
         let w = s.word(i)
         if w == "is" {
             // The body may use the names a pattern binds, so the condition has to stay.
-            let p = i + 1
-            while s.tokens[p].kind is .Word || s.word(p) == "." { p += 1 }
-            if s.word(p) == "(" || s.word(p) == "|" { return .None }
-            if s.word(p) == "{" && s.word(s.mates[p] + 1) == "{" { return .None }
+            if binds(s, i) { return .None }
         }
         if w == "{" || w == "=>" || w == ")" || w == "]" || w == "}" { break }
         i = s.skip(i)
@@ -336,6 +427,70 @@ fn plan_call(mut p: Edits, s: Source, i: u64, r: Region, no_result: bool, all: M
     p.edits.push(Edit { mutator: .CallStatement, lo: s.tokens[i].lo, hi: s.tokens[end - 1].hi, replacement: "" })
 }
 
+/// A `return` in a block, which then goes on with what comes after the block.
+fn plan_return(mut p: Edits, s: Source, i: u64, r: Region, all: Map<u64, Block>) {
+    if s.word(i) != "return" || !starts_statement(s, i, r.lo) { return }
+    let close = i + 1
+    while close < r.hi && s.word(close) != "}" { close = s.skip(close) }
+    // The last one of a function is its result.
+    if close >= r.hi { return }
+    let open = s.mates[close]
+    // `let .. else { .. }` has to leave.
+    if s.word(open - 1) == "else" && s.word(open - 2) != "}" { return }
+    if open + 1 == i {
+        let b = all.get(open) ?? Block { keyword: .Other, statement: false, covered: false }
+        if b.covered || b.keyword is .For { return }
+    }
+    p.edits.push(Edit { mutator: .EarlyReturn, lo: s.tokens[i].lo, hi: s.tokens[close - 1].hi, replacement: "" })
+}
+
+/// The arms of the `match` or `catch` at `i`, if another one takes over when they're gone.
+fn plan_arms(mut p: Edits, s: Source, i: u64, r: Region) {
+    let open = i + 1
+    while open < r.hi && !one_of(s.word(open), ["{", ")", "]", "}", ",", ";"]) { open = s.skip(open) }
+    if open >= r.hi || s.word(open) != "{" || (s.word(i) == "catch" && open != i + 1) { return }
+    let all = arms(s, open)
+    if all.is_empty() || !all[all.len() - 1].takes_all(s) { return }
+    let other = all[all.len() - 1]
+    let rest = s.text[s.tokens[other.value].lo..s.tokens[other.end - 1].hi].clone()
+    for a in all {
+        if a.lo == other.lo || a.end == a.value || s.text[s.tokens[a.value].lo..s.tokens[a.end - 1].hi] == rest { continue }
+        p.edits.push(Edit { mutator: .MatchArm, lo: s.tokens[a.lo].lo, hi: s.tokens[a.next - 1].hi, replacement: "" })
+    }
+}
+
+/// Leaves out each side of the `&&` or `||` at `at`. In `a && b && c` every part goes once.
+fn plan_operands(mut p: Edits, s: Source, at: u64, r: Region, header: bool) {
+    let w = s.word(at)
+    let stops: Vec<str> = if w == "&&" { ["&&", "||"] } else { ["||"] }
+    let from = left_side(s, at, r.lo, stops)
+    let to = right_side(s, at, r.hi, stops, header)
+    // Who gets what next to a `??` is hard to see.
+    if from == at || to == at + 1 || (from > r.lo && s.word(from - 1) == "??") || (to < r.hi && s.word(to) == "??") { return }
+    if (from == r.lo || s.word(from - 1) != w) && !has_names(s, from, at) {
+        p.edits.push(Edit { mutator: .LogicalOperand, lo: s.tokens[from].lo, hi: s.tokens[at + 1].lo, replacement: "" })
+    }
+    if !has_names(s, at + 1, to) {
+        p.edits.push(Edit { mutator: .LogicalOperand, lo: s.tokens[at - 1].hi, hi: s.tokens[to - 1].hi, replacement: "" })
+    }
+}
+
+fn plan_number(mut p: Edits, s: Source, i: u64, r: Region) {
+    let w = s.word(i).clone()
+    // `pair.0` is a name, and `[x; 8]` has to keep its length.
+    if i > r.lo && (s.word(i - 1) == "." || s.word(i - 1) == ";") { return }
+    let end: u64 = 0
+    let digits = ""
+    while end < w.len() && (is_digit(w.byte(end)) || w.byte(end) == '_') {
+        if w.byte(end) != '_' { digits.push(w[end..end + 1]) }
+        end += 1
+    }
+    let kind = w[end..w.len()].clone()
+    if !kind.is_empty() && !kind.starts_with("u") && !kind.starts_with("i") { return }
+    let n = digits.parse_u64() ?? std.u64.MAX
+    if n < std.u64.MAX { p.token(s, .IntegerLiteral, i, "${n + 1}$kind") }
+}
+
 fn plan_word(mut p: Edits, s: Source, i: u64, r: Region) {
     let w = s.word(i)
     let called = i > r.lo && s.word(i - 1) == "." && s.word(i + 1) == "("
@@ -355,17 +510,19 @@ fn plan_word(mut p: Edits, s: Source, i: u64, r: Region) {
             p.edits.push(Edit { mutator: .ConditionalExpression, lo, hi, replacement: "false" })
         }
     }
+    if w == "match" || w == "catch" { plan_arms(mut p, s, i, r) }
     if w == "true" || w == "false" { p.token(s, .BooleanLiteral, i, if w == "true" { "false" } else { "true" }) }
 }
 
-fn plan_punct(mut p: Edits, s: Source, i: u64, r: Region, in_for: bool) {
+fn plan_punct(mut p: Edits, s: Source, i: u64, r: Region, in_for: bool, header: bool) {
     let w = s.word(i)
     let next = if i + 1 < r.hi { s.tokens[i + 1].lo } else { s.tokens[i].hi }
     if w == "??" {
-        p.edits.push(Edit { mutator: .FallbackOperator, lo: s.tokens[left_side(s, i, r.lo)].lo, hi: next, replacement: "" })
+        p.edits.push(Edit { mutator: .FallbackOperator, lo: s.tokens[left_side(s, i, r.lo, [])].lo, hi: next, replacement: "" })
         return
     }
     let binary = is_binary(s, i, r.lo)
+    if binary && (w == "&&" || w == "||") { plan_operands(mut p, s, i, r, header) }
     if !binary && (w == "!" || w == "-" || w == "~") {
         let mutator = if w == "!" { Mutator.BooleanLiteral } else { Mutator.UnaryOperator }
         p.edits.push(Edit { mutator, lo: s.tokens[i].lo, hi: next, replacement: "" })
@@ -410,6 +567,8 @@ pub fn Source.edits(s: Source) -> Vec<Edit> {
         let all = blocks(s, r.lo, r.hi)
         // Where the header of the `for` being read ends.
         let header_end: u64 = 0
+        // The same for an `if`, `while` or `match`.
+        let condition: u64 = 0
         while i < r.hi {
             let w = s.word(i)
             if w == "@" {
@@ -427,12 +586,20 @@ pub fn Source.edits(s: Source) -> Vec<Edit> {
                     p.edits.push(Edit { mutator: .BlockStatement, lo: s.tokens[header_end].hi, hi: s.tokens[s.mates[header_end]].lo, replacement: "" })
                 }
             }
-            if body { plan_call(mut p, s, i, r, no_result, all) }
+            if (w == "if" || w == "while" || w == "match") && i >= condition {
+                condition = i + 1
+                while condition < r.hi && !one_of(s.word(condition), ["{", "=>", ")", "]", "}", ","]) { condition = s.skip(condition) }
+            }
+            if body {
+                plan_call(mut p, s, i, r, no_result, all)
+                plan_return(mut p, s, i, r, all)
+            }
             match s.tokens[i].kind {
                 .Word => plan_word(mut p, s, i, r)
-                .Punct => plan_punct(mut p, s, i, r, i < header_end)
+                .Punct => plan_punct(mut p, s, i, r, i < header_end, i < condition)
                 .Text => p.token(s, .StringLiteral, i, if is_empty_text(w) { "\"$FILLER\"" } else { "\"\"" })
-                .Number | .Bytes | .Char => {}
+                .Number => plan_number(mut p, s, i, r)
+                .Bytes | .Char => {}
             }
             i += 1
         }

@@ -1,0 +1,83 @@
+/// Mutants someone looked at and accepted, because no test can or should notice them.
+namespace pathogen
+
+/// Lies next to `pathogen.json` and belongs in version control.
+pub const ACCEPTED_FILE: str = "pathogen-accepted.json"
+
+/// One of them. It counts as long as the function it's in stays the same.
+@derive(std.Json, Eq, Show)
+@std.Json(deny_unknown_fields: true)
+struct Accepted {
+    file: str
+    mutator: str
+    /// The first line that changes, for people.
+    before: str
+    after: str
+    reason: str
+    key: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+struct AcceptedList { accepted: Vec<Accepted> = [] }
+
+fn AcceptedList.read(path: str) -> AcceptedList needs { std.sys.Fs } fails { Problem } {
+    try {
+        if !std.sys.Fs.exists(path)? { return AcceptedList {} }
+        std.json.decode<AcceptedList>(std.sys.Fs.read_text(path)?)?
+    } catch {
+        std.json.Bad { .. } => fail Problem { message: "$path isn't a list of accepted changes" }
+        std.sys.IoError { kind, .. } => fail Problem { message: "$path: $kind" }
+        std.Malformed { .. } => fail Problem { message: "$path isn't UTF-8 text" }
+    }
+}
+
+/// The reason given for each mutant, by its file and key.
+fn AcceptedList.reasons(l: AcceptedList) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for a in l.accepted { out.insert("${a.file}\n${a.key}", a.reason.clone()) }
+    out
+}
+
+/// Whether the mutant is still there. For files this run didn't look at, nobody knows, so yes.
+fn Accepted.holds(a: Accepted, sources: Vec<str>, present: Map<str, Set<str>>) -> bool {
+    if !sources.contains(a.file) { return false }
+    !present.contains(a.file) || (present.get(a.file) ?? Set.new()).contains(a.key)
+}
+
+/// What became of accepting: how many were added, and how many couldn't be.
+struct Added { added: u64, unclear: u64 }
+
+/// Accepts every mutant that survived this run. They no longer count, in this report either.
+fn Report.accept(mut r: Report, start: str, reason: str) -> Added needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let project = Project.find(start)?
+    let path = std.path.join(start, ACCEPTED_FILE)
+    let present: Map<str, Set<str>> = Map.new()
+    for f in r.files { present.insert(f.path.clone(), f.key_set()) }
+    let sources = project.sources()?
+    let old = AcceptedList.read(path)?.accepted
+    let list = [a.clone() for a in old if a.holds(sources, present)]
+    let done = Added { added: 0, unclear: 0 }
+    for i in 0..r.outcomes.len() {
+        if !(r.outcomes[i].verdict.status is .Survived) { continue }
+        let m = r.outcomes[i].mutant.clone()
+        if m.key.is_empty() {
+            done.unclear += 1
+            continue
+        }
+        for f in r.files {
+            if f.path != m.file { continue }
+            let (before, after) = changed_lines(f, m)
+            list.push(Accepted { file: m.file.clone(), mutator: m.edit.mutator.name(), before: first_line(before).trim().clone(), after: first_line(after).trim().clone(), reason: reason.clone(), key: m.key.clone() })
+        }
+        r.outcomes[i].verdict = Verdict.plain(.Ignored, accepted_because(reason))
+        done.added += 1
+    }
+    if done.added == 0 && list.len() == old.len() { return done }
+    // A fixed order keeps differences between versions small.
+    list.sort_by { a, b => if a.file != b.file { a.file.cmp(b.file) } else { a.key.cmp(b.key) } }
+    std.sys.write_text(path, "${std.json.encode_pretty(AcceptedList { accepted: list })}\n")?
+    done
+}
+
+fn accepted_because(reason: str) -> str { "accepted: $reason" }

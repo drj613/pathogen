@@ -19,7 +19,8 @@ test "settings that can't work are refused" {
     assert config_error(r#"{"timeoutFactor":0.9}"#)?.contains("timeoutFactor") && config_error(r#"{"timeoutFactor":1}"#)? == ""
     assert config_error(r#"{"thresholds":{"high":50,"low":60}}"#)?.contains("low")
     assert config_error(r#"{"thresholds":{"high":80,"low":80,"break":100}}"#)? == ""
-    assert config_error(r#"{"thresholds":{"break":101}}"#)? != ""
+    assert config_error(r#"{"thresholds":{"break":101}}"#)? != "" && config_error(r#"{"thresholds":{"breakCovered":101}}"#)? != ""
+    assert config_error(r#"{"maxPerLine":1,"maxPerFile":2,"maxMutants":3,"auditTests":true,"reporters":["github"]}"#)? == ""
 }
 
 test "mutators can be chosen and left out" {

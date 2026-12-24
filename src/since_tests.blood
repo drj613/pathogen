@@ -6,7 +6,7 @@ test "a diff tells which lines are new" {
 }
 
 test "a mutant counts if any of its lines changed" {
-    let m = quick_mutant(0, "f")
+    let m = quick_mutant(0, "f", "")
     m.from.line = 4
     m.to.line = 6
     assert m.is_on([Lines { first: 1, last: 4 }]) && m.is_on([Lines { first: 6, last: 9 }]) && m.is_on([Lines { first: 5, last: 5 }])
@@ -30,7 +30,7 @@ test "only changed code is mutated, in a folder of a repository too" {
         assert r.outcomes.is_empty() && r.passes()
         put(root, "a.blood", CODE.replace("true", "false"))?
         put(root, "new.blood", "namespace a\nfn yes() -> bool { true }\n")?
-        assert ["${m.file}:${m.from.line} ${m.edit.mutator.name()}" for m in plan(root, c)?.mutants] == ["a.blood:2 FunctionBody", "a.blood:2 FunctionBody", "a.blood:3 BooleanLiteral", "new.blood:2 FunctionBody", "new.blood:2 BooleanLiteral"]
+        assert ["${m.file}:${m.from.line} ${m.edit.mutator.name()}" for m in plan(root, c)?.mutants] == ["a.blood:2 FunctionBody", "a.blood:2 FunctionBody", "a.blood:3 BooleanLiteral", "new.blood:2 FunctionBody"]
         c.since = "nope"
         assert plan_error(root, c)?.contains("nope")
         c.since = "--all"

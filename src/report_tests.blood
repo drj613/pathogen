@@ -1,7 +1,7 @@
 namespace pathogen
 
 fn sample() -> Report fails { LexError, BadDirective } {
-    let s = Source.parse("a.blood", "namespace a\nfn f(a: u64) -> bool {\n    a < 5 // </script>\n}\n")?
+    let s = Source.parse("a.blood", "namespace a\nfn f(a: u64) -> bool {\n    a < b // </script>\n}\n")?
     let outcomes: Vec<Outcome> = []
     let statuses = [Status.Killed, .NoCoverage, .Survived, .Timeout]
     let all = s.mutants(0)?
@@ -11,16 +11,16 @@ fn sample() -> Report fails { LexError, BadDirective } {
         if v.status is .Killed { v.killed_by = ["t1"] }
         outcomes.push(Outcome { mutant: all[i].clone(), verdict: v })
     }
-    Report { files: [s], outcomes, tests: ["t1"], thresholds: Thresholds {}, elapsed_ms: 1234, kept: 0, untested: 0 }
+    Report { files: [s], outcomes, tests: ["t1"], thresholds: Thresholds {}, elapsed_ms: 1234, kept: 0, untested: 0, left_out: 0, audited: false, idle: [] }
 }
 
 test "the text shows what was missed, as a change" {
     let r = sample()?
     assert r.outcomes.len() == 4
     let text = r.text(false)
-    assert text.contains("Survived EqualityOperator a.blood:3:7\n-     a < 5 // </script>\n+     a <= 5 // </script>\nReached by t1, t2, t3 and 1 more\n")
-    assert text.contains("No coverage FunctionBody a.blood:2:23\n- fn f(a: u64) -> bool {\n-     a < 5 // </script>\n- }\n+ fn f(a: u64) -> bool {")
-    assert text.contains("File        Score   Killed  Timeout Survived   No cov   Errors  Ignored\nAll files   50.00        1        1        1        1        0        0\na.blood     50.00        1        1        1        1        0        0\n")
+    assert text.contains("Survived EqualityOperator a.blood:3:7\n-     a < b // </script>\n+     a <= b // </script>\nReached by t1, t2, t3 and 1 more\n")
+    assert text.contains("No coverage FunctionBody a.blood:2:23\n- fn f(a: u64) -> bool {\n-     a < b // </script>\n- }\n+ fn f(a: u64) -> bool {")
+    assert text.contains("File        Score  Covered   Killed  Timeout Survived   No cov   Errors  Ignored\nAll files   50.00    66.66        1        1        1        1        0        0\na.blood     50.00    66.66        1        1        1        1        0        0\n")
     assert text.contains("4 mutants scored in 1.2 s") && !text.contains("\u{1b}")
     assert r.text(true).contains("\u{1b}[31m  50.00\u{1b}[0m")
 }
@@ -34,7 +34,7 @@ test "the json follows the report format" {
 
 test "source code can't end the page's script" {
     let page = sample()?.html()
-    assert page.contains("\\u003c/script>") && !page.contains("5 // </script>")
+    assert page.contains("\\u003c/script>") && !page.contains("b // </script>")
     assert page.contains("mutation-test-report-app") && page.ends_with("</html>\n")
 }
 
@@ -65,8 +65,8 @@ test "long changes are cut short" {
 
 test "the markdown has a table and the changes nobody noticed" {
     let text = sample()?.markdown()
-    assert text.starts_with("# Mutation score: 50.00\n\n| File | Score |") && text.contains("| All files | 50.00 | 1 | 1 | 1 | 1 | 0 | 0 |\n| a.blood | 50.00 |")
-    assert text.contains("<summary>a.blood: 2 mutants not noticed</summary>") && text.contains(", survived:\n\n```diff\n-     a < 5")
+    assert text.starts_with("# Mutation score: 50.00\n\n| File | Score | Covered |") && text.contains("| All files | 50.00 | 66.66 | 1 | 1 | 1 | 1 | 0 | 0 |\n| a.blood | 50.00 |")
+    assert text.contains("<summary>a.blood: 2 mutants not noticed</summary>") && text.contains(", survived:\n\n```diff\n-     a < b")
     assert text.ends_with("```\n\n</details>\n")
 }
 
@@ -96,4 +96,44 @@ test "files no test reaches are named" {
     assert !r.text(false).contains("No test reaches")
     for i in 0..r.outcomes.len() { r.outcomes[i].verdict = Verdict.plain(if i == 0 { Status.CompileError } else { .NoCoverage }, "") }
     assert r.text(false).contains("\nNo test reaches any mutant in a.blood\n")
+    for i in 0..r.outcomes.len() { r.outcomes[i].verdict = Verdict.plain(.CompileError, "") }
+    assert !r.text(false).contains("No test reaches")
+}
+
+test "covered code has a score and a limit of its own" {
+    let t = Tally { killed: 1, timeout: 1, survived: 1, no_coverage: 3, errors: 5, ignored: 5 }
+    assert t.score() == .Some(3333) && t.covered_score() == .Some(6666)
+    assert Tally { no_coverage: 2 }.covered_score() is .None && Tally { no_coverage: 2 }.score() == .Some(0)
+    let r = sample()?
+    r.thresholds.fail_below_covered = 66
+    assert r.passes()
+    r.thresholds.fail_below_covered = 67
+    assert !r.passes()
+    // With nothing that tests reach, there's nothing to ask of them.
+    for i in 0..r.outcomes.len() { r.outcomes[i].verdict = Verdict.plain(.NoCoverage, "") }
+    assert r.passes()
+}
+
+test "GitHub gets one warning for each line" {
+    let s = Source.parse("a,b.blood", "namespace a\nfn f(a: u64) -> bool {\n    a % 2 == b\n}\n")?
+    let r = sample()?
+    r.files = [s.clone()]
+    r.outcomes = [Outcome { mutant: m.clone(), verdict: Verdict.plain(if m.edit.mutator is .FunctionBody { Status.NoCoverage } else if m.edit.mutator is .IntegerLiteral { .Killed } else { .Survived }, "") } for m in s.mutants(0)?]
+    let text = r.github("x:y/")
+    assert text == "::warning file=x%3Ay/a%2Cb.blood,line=2,title=No test notices these 2 changes::FunctionBody: a %25 2 == b -> true (no test gets here)%0AFunctionBody: a %25 2 == b -> false (no test gets here)\n::warning file=x%3Ay/a%2Cb.blood,line=3,title=No test notices these 2 changes::ArithmeticOperator: %25 -> *%0AEqualityOperator: == -> !=\n"
+    r.outcomes = [r.outcomes[2].clone()]
+    assert r.github("") == "::warning file=a%2Cb.blood,line=3,title=No test notices this change::ArithmeticOperator: %25 -> *\n"
+    r.outcomes = []
+    assert r.github("") == ""
+}
+
+test "the reports name idle tests and what the limits left out" {
+    let r = sample()?
+    assert !r.text(false).contains("never noticed") && !r.text(false).contains("left out")
+    r.audited = true
+    r.left_out = 1
+    assert r.text(false).contains("\nTests that never noticed a change: none\n") && r.text(false).contains("\nThe limits left out 1 more mutant\n")
+    r.idle = [IdleTest { name: "a `b`", reached: 2 }]
+    assert r.text(false).contains("\nTests that never noticed a change: 1\n  a `b` reaches 2 changes that other tests noticed\n")
+    assert r.markdown().contains("<summary>1 test never noticed a change</summary>\n\n- `a 'b'` reaches 2 changes that other tests noticed\n") && r.markdown().ends_with("\nThe limits left out 1 more mutant.\n")
 }

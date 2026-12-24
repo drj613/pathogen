@@ -33,6 +33,7 @@ pathogen --since main            # only lines changed since this branch left mai
 pathogen --list                  # show the mutants without testing them
 pathogen --dry-run               # only run the tests without changes, and count the mutants
 pathogen -i                      # only test what changed since the last `pathogen -i`
+pathogen --max-mutants 50        # only a sample
 pathogen -r text -r html         # also write pathogen-report/mutation.html
 ```
 
@@ -44,9 +45,9 @@ Survived EqualityOperator shop.blood:6:14
 +     if cents > 10_000 { cents - cents / 10 } else { cents }
 Reached by example.a total adds everything up, example.big orders get a discount
 
-File         Score   Killed  Timeout Survived   No cov   Errors  Ignored
-All files    69.23       18        0        2        6        0        0
-shop.blood   69.23       18        0        2        6        0        0
+File         Score  Covered   Killed  Timeout Survived   No cov   Errors  Ignored
+All files    67.64    82.14       23        0        5        6        0        0
+shop.blood   67.64    82.14       23        0        5        6        0        0
 ```
 
 So no test buys for exactly 10,000 cents. Adding `assert discounted(10_000) == 9_000` kills that mutant.
@@ -62,9 +63,9 @@ So no test buys for exactly 10,000 cents. Adding `assert discounted(10_000) == 9
 | Survived | Tests run this code, but all passed | counts against you |
 | No coverage | No test reaches this code | counts against you |
 | Error | The change doesn't compile, or the test runner gave no clear answer | not counted |
-| Ignored | Left out by a comment or by `ignoreCalls` | not counted |
+| Ignored | Accepted, or left out by a comment or by `ignoreCalls` | not counted |
 
-The score is the share of counted mutants that were killed or timed out. You don't need 100: some mutants behave just like the original, and no test can tell them apart.
+The score is the share of counted mutants that were killed or timed out. "Covered" is the same without the "No coverage" ones: it says how good your tests are where you have any. You don't need 100: some mutants behave just like the original, and no test can tell them apart.
 
 ### Only test what changed
 
@@ -90,9 +91,25 @@ It also keeps a copy of Blood's own cache in `.blood/pathogen`, which makes the 
     restore-keys: pathogen-
 ```
 
+### Test only some mutants
+
+On a large project you can set limits, for a quick look or in CI:
+
+```sh
+pathogen --max-per-line 1 --max-per-file 20 --max-mutants 200
+```
+
+The choice looks random but is the same each time, and with `--max-mutants` every file gets its turn. With `-i`, results that still hold don't count towards the limits, so each run tests some more until nothing is left.
+
+### Find tests that never notice anything
+
+`pathogen --audit-tests` lists tests that reach mutants but pass with every one of them, although other tests notice. Such a test may lack an assertion, or repeat what others check already.
+
+Every mutant has to run against every test that reaches it, so this is slower. Run it on the whole project: with only some files, a test may look useless because the code it checks was left out. With `since` or a limit there is no audit.
+
 ### In CI
 
-`pathogen --break 75` exits with 1 if the score is below 75. It exits with 2 if it couldn't run, for example because a test already fails.
+`pathogen --break 75` exits with 1 if the score is below 75, and `--break-covered 90` does the same for the "Covered" score. Pathogen exits with 2 if it couldn't run, for example because a test already fails.
 
 The whole project can take a while. For a pull request, test only the lines it changes, and show the result on the job's page:
 
@@ -105,6 +122,8 @@ The whole project can take a while. For a pull request, test only the lines it c
 ```
 
 If no code changed, that passes without running anything. `--since` looks at changed code, not at changed tests. `-i` handles both.
+
+Add `-r github` to see the changes no test noticed as warnings on the lines of the pull request. GitHub shows only the first ten warnings of a step, so there's one for each line, and the job's page has the full list.
 
 The JSON report is in the format of the [Stryker dashboard](https://stryker-mutator.io/docs/General/dashboard/), which keeps reports of GitHub projects and makes a badge for your README. You need an API key from there, and the report contains your source code:
 
@@ -128,10 +147,14 @@ The JSON report is in the format of the [Stryker dashboard](https://stryker-muta
 | `BooleanLiteral` | `true` ↔ `false`, `!x` → `x` |
 | `CallStatement` | a call whose value nothing uses, such as `log.add(x)` on its own line → nothing |
 | `ConditionalExpression` | an `if` condition → `true` and `false`, a `while` condition → `false` |
+| `EarlyReturn` | a `return` before the end of a function → nothing |
 | `EqualityOperator` | `==` ↔ `!=`; `<` → `<=` and `>=`, and likewise for the others |
 | `FallbackOperator` | `a ?? b` → `b` |
 | `FunctionBody` | the whole body → a plain value such as `0`, `""`, `[]` or `.None` |
+| `IntegerLiteral` | `41` → `42` |
+| `LogicalOperand` | `a && b` → `a` and `b`, and the same for <code>&#124;&#124;</code> |
 | `LogicalOperator` | `&&` ↔ <code>&#124;&#124;</code> |
+| `MatchArm` | an arm of a `match` → nothing, if the last arm takes everything |
 | `MethodCall` | `min` ↔ `max`, `any` ↔ `all`, `find` ↔ `rfind`, `starts_with` ↔ `ends_with`, and similar pairs |
 | `RangeBound` | `a..b` ↔ `a..=b` in a `for` |
 | `StringLiteral` | `"text"` → `""`, `""` → some text |
@@ -139,8 +162,8 @@ The JSON report is in the format of the [Stryker dashboard](https://stryker-muta
 
 `--level` picks how many of these to use:
 
-- `basic`: `ArithmeticOperator`, `BitwiseOperator`, `BlockStatement`, `FallbackOperator`, `FunctionBody` and `LogicalOperator`. A quarter to half of the mutants, for a quick look.
-- `standard`: everything but `ArrayLiteral`, `MethodCall` and `StringLiteral`.
+- `basic`: `ArithmeticOperator`, `BitwiseOperator`, `BlockStatement`, `FallbackOperator`, `FunctionBody` and `LogicalOperator`. A fifth to two fifths of the mutants, for a quick look.
+- `standard`: everything but `ArrayLiteral`, `IntegerLiteral`, `MethodCall` and `StringLiteral`.
 - `complete`: everything. This is the default.
 
 Tests, `requires` and `ensures` are never changed: they're what catches the mutants.
@@ -157,6 +180,14 @@ fn describe(..) { .. }
 ```
 
 Without `next-line`, a comment holds until `restore` or the end of the file. The mutator names and the reason may be left out. The comment needs a line of its own above the code.
+
+A comment covers a whole line, with every mutant that may turn up there later. To accept exactly the ones that survived, give a reason:
+
+```sh
+pathogen src/price.blood:12 --accept "rounding: both give the same cent"
+```
+
+This tests line 12 and adds its survivors to `pathogen-accepted.json`. Commit that file. From then on they count as ignored, until something in their function changes. Then they're tested again, and the next `--accept` clears out the old entries.
 
 Some calls aren't worth a test anywhere, such as logging. `ignoreCalls` leaves them alone, with everything in their parentheses:
 
@@ -178,6 +209,9 @@ Everything in `pathogen.json` is optional. `pathogen --init` writes one with the
     "mutators": [],
     "excludeMutators": [],
     "level": "complete",
+    "maxPerLine": 0,
+    "maxPerFile": 0,
+    "maxMutants": 0,
     "ignoreCalls": [],
     "ignorePatterns": [],
     "tests": [],
@@ -185,8 +219,9 @@ Everything in `pathogen.json` is optional. `pathogen --init` writes one with the
     "workers": 0,
     "timeoutFactor": 1.5,
     "timeout": 5,
-    "thresholds": { "high": 80, "low": 60, "break": 0 },
+    "thresholds": { "high": 80, "low": 60, "break": 0, "breakCovered": 0 },
     "disableBail": false,
+    "auditTests": false,
     "dryRun": false,
     "reporters": ["text"],
     "textReporter": { "mutants": true, "table": true, "skipFull": false, "maxTests": 3 },
@@ -201,18 +236,20 @@ Everything in `pathogen.json` is optional. `pathogen --init` writes one with the
 - `mutate` and `exclude` take files, folders and patterns: `*` and `?` within a name, `**` for any folders, `{a,b}` for either. In `mutate`, a `!` in front leaves something out. Empty means everything in the current folder.
 - `since` is a Git commit, branch or tag. Lines count as changed if they differ from where your branch left it, committed or not.
 - `level` only counts if `mutators` is empty.
+- `maxPerLine`, `maxPerFile` and `maxMutants` limit how many mutants are tested. 0 means no limit.
 - `ignorePatterns` are files, folders and patterns the tests don't need, such as large data. They stay out of the copies, which saves time and disk space.
 - `tests` takes what `blood test` takes. Empty means every test.
 - `allowEmpty` makes a project without tests pass.
 - `workers` is how many mutants to test at once. 0 means one for each core, up to 8.
 - A test may take `timeoutFactor` times as long as it does without changes, plus `timeout` seconds. Raise `timeout` if tests run out of time on a busy machine.
-- `high` and `low` only choose colours. `break` is the score below which the run fails.
+- `high` and `low` only choose colours. The run fails if the score is below `break` or the "Covered" score is below `breakCovered`.
 - `disableBail` goes on after a test fails, so the report lists every test that notices a mutant. It's slower.
-- `reporters` can be `text`, `json`, `html` and `markdown`. The JSON is Stryker's [report format](https://github.com/stryker-mutator/mutation-testing-elements), so tools made for that can read it.
+- `auditTests` looks for tests that never notice a change. It does what `disableBail` does as well.
+- `reporters` can be `text`, `json`, `html`, `markdown` and `github`. `github` prints warnings for GitHub Actions. The JSON is Stryker's [report format](https://github.com/stryker-mutator/mutation-testing-elements), so tools made for that can read it.
 - `textReporter` is for `text`: whether to show the `mutants` your tests missed and the `table`, whether `skipFull` leaves files with a score of 100 out of the table, and how many tests to name for each mutant.
 - `incrementalFile` is where `incremental` keeps its results. Empty means `incremental.json` in `output`.
 
-`pathogen --help` lists the same settings as options. An option replaces the setting, except that `--exclude`, `--exclude-mutator`, `--ignore-call` and `--ignore-pattern` add to it. `textReporter`, `high` and `low` have no option.
+`pathogen --help` lists the same settings as options. An option replaces the setting, except that `--exclude`, `--exclude-mutator`, `--ignore-call` and `--ignore-pattern` add to it. `textReporter`, `high` and `low` have no option. `--accept` has no setting.
 
 ## Use it from Blood
 
@@ -247,7 +284,7 @@ pub fn main() -> u8 {
 
 Pathogen runs its workers on `std.tasks.PoolTasks`, so your program has to provide that.
 
-`pathogen.plan` finds the mutants without testing them. `Report` has `text`, `json`, `html`, `tally` and `passes`.
+`pathogen.plan` finds the mutants without testing them. `Report` has `text`, `json`, `html`, `markdown`, `github`, `tally` and `passes`.
 
 ## How it works
 
@@ -260,7 +297,7 @@ Stryker builds all mutants into one program and switches between them. Blood tra
 
 ### Speed
 
-The example's 26 mutants take about 3 seconds on 4 cores. Larger projects take longer for each mutant. Tests that use files, processes or the network slow every mutant down, because Blood runs them again each time. Use `--test` to leave them out.
+The example's 34 mutants take about 3 seconds on 4 cores. Larger projects take longer for each mutant. Tests that use files, processes or the network slow every mutant down, because Blood runs them again each time. Use `--test` to leave them out.
 
 ### Limits
 
