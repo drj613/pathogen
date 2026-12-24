@@ -6,14 +6,14 @@ Pathogen puts small bugs into your code, one at a time, and runs your tests agai
 
 The idea and most of the names come from [Stryker](https://stryker-mutator.io/).
 
-> Early days: Pathogen 0.3.0 was built for and tested with Blood 0.0.21 on Linux. Blood itself still changes often.
+> Early days: Pathogen 0.3.1 was built for and tested with Blood 0.0.21 on Linux. Blood itself still changes often.
 
 ## Install
 
 You need [Blood](https://github.com/anomalyco/blood#readme) and Clang 16 or later.
 
 ```sh
-git clone --branch v0.3.0 https://github.com/drj613/pathogen
+git clone --branch v0.3.1 https://github.com/drj613/pathogen
 cd pathogen
 blood build pathogen_cli.main --release -o pathogen
 ```
@@ -258,7 +258,7 @@ These are the defaults:
 ## Use it from Blood
 
 ```sh
-blood pkg add github:drj613/pathogen@v0.3.0 --caps=Fs --caps=Process --caps=Env --caps=Clock --caps=Stdio --caps=Scheduler
+blood pkg add github:drj613/pathogen@v0.3.1 --caps=Fs --caps=Process --caps=Env --caps=Clock --caps=Stdio --caps=Scheduler
 ```
 
 ```blood

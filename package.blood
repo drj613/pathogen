@@ -1,6 +1,6 @@
 Package {
     name: "pathogen"
-    version: "0.3.0"
+    version: "0.3.1"
     src: "src"
     caps: [.Fs, .Process, .Env, .Clock, .Stdio, .Scheduler]
 }
