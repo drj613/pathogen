@@ -141,7 +141,7 @@ The JSON report is in the format of the [Stryker dashboard](https://stryker-muta
 
 `--level` picks how many of these to use:
 
-- `basic`: `ArithmeticOperator`, `BitwiseOperator`, `BlockStatement`, `FallbackOperator`, `FunctionBody` and `LogicalOperator`. About half the mutants, for a quick look.
+- `basic`: `ArithmeticOperator`, `BitwiseOperator`, `BlockStatement`, `FallbackOperator`, `FunctionBody` and `LogicalOperator`. A quarter to half of the mutants, for a quick look.
 - `standard`: everything but `ArrayLiteral`, `MethodCall` and `StringLiteral`.
 - `complete`: everything. This is the default.
 

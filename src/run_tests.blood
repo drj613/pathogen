@@ -386,9 +386,10 @@ test "reports in the current folder don't keep it from being copied" {
         let t = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move t)
         let root = t.path()
-        let c = project(root, CODE)?
+        put(root, "workspace.blood", "Workspace { members: [\"m\"] }")?
+        let c = project("$root/m", CODE)?
         c.output = "."
-        assert run(root, c, false)?.outcomes.len() == 6
+        assert run("$root/m", c, false)?.outcomes.len() == 6
     }
 }
 
