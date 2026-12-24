@@ -131,7 +131,14 @@ fn Mutant.change(m: Mutant) -> str {
     "${first_line(m.original)} -> ${if m.edit.replacement.trim().is_empty() { "(nothing)" } else { m.edit.replacement.trim() }}"
 }
 
-/// Whether `m` does what `body` does already. In `{ true }` the value is the whole body.
-fn Mutant.does_same(body: Mutant, m: Mutant) -> bool {
-    m.edit.lo >= body.edit.lo && m.edit.hi <= body.edit.hi && m.original == body.original.trim() && m.edit.replacement.trim() == body.edit.replacement.trim()
+/// Whether both make the same code, as when `x ?? false` becomes `false` and when it loses `x ??`.
+/// One has to be around the other. Space at the ends doesn't matter.
+fn Mutant.does_same(a: Mutant, b: Mutant, text: str) -> bool { a.edit.repeats(b.edit, text) || b.edit.repeats(a.edit, text) }
+
+fn Edit.repeats(outer: Edit, e: Edit, text: str) -> bool {
+    if e.lo < outer.lo || e.hi > outer.hi { return false }
+    let want = outer.replacement.trim()
+    let before = text[outer.lo..e.lo].trim_start()
+    let after = text[e.hi..outer.hi].trim_end()
+    before.len() + after.len() <= want.len() && "$before${e.replacement}$after".trim() == want
 }

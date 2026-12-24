@@ -127,6 +127,24 @@ test "GitHub gets one warning for each line" {
     assert r.github("") == ""
 }
 
+test "names can't start a line of their own" {
+    assert shown("a\n::error ::b\r\t\u{1b}[31m\u{7f}\u{fc}") == "a\\n::error ::b\\r\\t\\x1b[31m\\x7f\u{fc}"
+    let r = sample()?
+    let odd = "x\n::error ::<b>&"
+    r.files[0].path = odd.clone()
+    r.audited = true
+    r.idle = [IdleTest { name: odd.clone(), reached: 1 }]
+    for o in mut r.outcomes {
+        o.mutant.file = odd.clone()
+        o.verdict.covered_by = [odd.clone()]
+    }
+    for text in [r.text(false), r.markdown(), r.github("")] {
+        assert text.contains("::error ::") || text.contains("::error ::".replace(":", "%3A"))
+        for line in text.split("\n") { assert !line.starts_with("::error") }
+    }
+    assert r.markdown().contains("<summary>x\\n::error ::&lt;b&gt;&amp;: ") && r.markdown().contains("| x\\n::error ::&lt;b&gt;&amp; |")
+}
+
 test "the reports name idle tests and what the limits left out" {
     let r = sample()?
     assert !r.text(false).contains("never noticed") && !r.text(false).contains("left out")

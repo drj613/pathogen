@@ -8,14 +8,15 @@ pub struct IdleTest { pub name: str, pub reached: u64 }
 /// The idle ones among `names`. Every test that notices a mutant has to be in its verdict.
 ///
 /// Only mutants that some test noticed say something about the others. Whether no test could
-/// notice a mutant that survived is a question of its own.
+/// notice a mutant that survived is a question of its own. Running out of time is noticing.
 fn idle_tests(names: Vec<str>, outcomes: Vec<Outcome>) -> Vec<IdleTest> {
     let reached: Map<str, u64> = Map.new()
     let useful: Set<str> = Set.new()
     for o in outcomes {
-        if !(o.verdict.status is .Killed) { continue }
+        if !(o.verdict.status is .Killed | .Timeout) { continue }
         for t in o.verdict.covered_by { reached.insert(t.clone(), (reached.get(t) ?? 0) + 1) }
-        for t in o.verdict.killed_by { let _ = useful.insert(t.clone()) }
+        // Without a name, it could have been any of them.
+        for t in if o.verdict.killed_by.is_empty() { o.verdict.covered_by } else { o.verdict.killed_by } { let _ = useful.insert(t.clone()) }
     }
     [IdleTest { name: n.clone(), reached: reached.get(n) ?? 0 } for n in names if reached.contains(n) && !useful.contains(n)]
 }

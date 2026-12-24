@@ -21,6 +21,12 @@ struct Accepted {
 @std.Json(deny_unknown_fields: true)
 struct AcceptedList { accepted: Vec<Accepted> = [] }
 
+/// The nearest list, going up from the current folder. A new one goes next to the settings, or to
+/// the project's root.
+fn Project.accepted_file(p: Project) -> str needs { std.sys.Fs } {
+    std.path.join(p.nearest(ACCEPTED_FILE) ?? (p.nearest(CONFIG_FILE) ?? p.root.clone()), ACCEPTED_FILE)
+}
+
 fn AcceptedList.read(path: str) -> AcceptedList needs { std.sys.Fs } fails { Problem } {
     try {
         if !std.sys.Fs.exists(path)? { return AcceptedList {} }
@@ -46,18 +52,18 @@ fn Accepted.holds(a: Accepted, sources: Vec<str>, present: Map<str, Set<str>>) -
 }
 
 /// What became of accepting: how many were added, and how many couldn't be.
-struct Added { added: u64, unclear: u64 }
+struct Added { added: u64, unclear: u64, path: str }
 
 /// Accepts every mutant that survived this run. They no longer count, in this report either.
 fn Report.accept(mut r: Report, start: str, reason: str) -> Added needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
     let project = Project.find(start)?
-    let path = std.path.join(start, ACCEPTED_FILE)
+    let path = project.accepted_file()
     let present: Map<str, Set<str>> = Map.new()
     for f in r.files { present.insert(f.path.clone(), f.key_set()) }
     let sources = project.sources()?
     let old = AcceptedList.read(path)?.accepted
     let list = [a.clone() for a in old if a.holds(sources, present)]
-    let done = Added { added: 0, unclear: 0 }
+    let done = Added { added: 0, unclear: 0, path: path.clone() }
     for i in 0..r.outcomes.len() {
         if !(r.outcomes[i].verdict.status is .Survived) { continue }
         let m = r.outcomes[i].mutant.clone()

@@ -6,7 +6,7 @@
 namespace pathogen
 
 /// Changes when the file or the way Pathogen judges a mutant does. Files with another one aren't used.
-const PAST_FORMAT: u64 = 2
+const PAST_FORMAT: u64 = 3
 
 /// A test, and the hash of the code it reached.
 @derive(std.Json, Eq)
@@ -178,8 +178,8 @@ fn step(r: PastResult, run: PastRun, since: Since, now: Baseline, asked: PastRun
             // A test that changed most likely still reaches this, but it hasn't been asked.
             .Keep(Verdict { status, killed_by, covered_by: [n.clone() for n in run.names(r.covered_by) if now.cones.contains(n)], reason })
         }
-        .Timeout => if asked.timeout <= run.timeout && asked.factor <= run.factor && covered_by.len() == r.covered_by.len() {
-            .Keep(Verdict { status, killed_by: [], covered_by, reason: r.reason.clone() })
+        .Timeout => if asked.timeout <= run.timeout && asked.factor <= run.factor && covered_by.len() == r.covered_by.len() && (!asked.thorough || (run.thorough && since.fresh.is_empty())) {
+            .Keep(Verdict { status, killed_by, covered_by, reason: r.reason.clone() })
         } else { .Test }
         .Survived | .NoCoverage => {
             if asked.timeout < run.timeout || asked.factor < run.factor { return .Test }

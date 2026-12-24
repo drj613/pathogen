@@ -112,6 +112,31 @@ test "tests, types, attributes and contracts are left alone" {
     assert Source.parse("t.blood", text)?.edits().is_empty()
 }
 
+test "braces in a contract aren't the body" {
+    let bodies: Vec<str> = [
+        "requires if a > 3 { true } else { a > 1 }", "requires a is .A { .. }", "requires a is .A { b } && a > 1", "requires match a { 0 => false, _ => true }"
+        "requires a > 1 || if a is .A { b } { true } else if a > 2 { false } else { true }\nensures { r => if r { true } else { false } }"
+        "requires a is .B", "ensures { r => r > 1 }", "requires a > 0\nrequires if a > 3 { true } else { false }"
+    ]
+    for c in bodies {
+        for gap in [" ", "\n"] {
+            let text = "fn f(a: u64) -> bool $c$gap{ g(1) }\nfn h() -> bool $c$gap{ false }"
+            assert after(text, .BooleanLiteral)? == ["fn f(a: u64) -> bool $c$gap{ g(1) }\nfn h() -> bool $c$gap{ true }"]
+            assert after(text, .FunctionBody)?.len() == 3
+        }
+    }
+    let service = "service S {\n fn a(x: u64) -> bool\n requires if x > 1 { true } else { false }\n fn b(x: E) -> bool\n requires x is .A { .. }\n fn c() -> bool\n}"
+    assert Source.parse("t.blood", service)?.edits().is_empty()
+}
+
+test "an empty text stays empty in any spelling" {
+    for t in ["\"\"", "r\"\"", "r#\"\"#", "r##\"\"##"] {
+        assert is_empty_text(t) && after("fn f() -> str { $t }", .FunctionBody)? == ["fn f() -> str { \"$FILLER\" }"]
+        assert after("fn f() -> str { $t }", .StringLiteral)? == ["fn f() -> str { \"$FILLER\" }"]
+    }
+    for t in ["\" \"", "r#\"#\"#", "r#\"\"\"#"] { assert !is_empty_text(t) }
+}
+
 test "constants and methods inside a trait, impl or layer are changed" {
     assert after("const A: bool = true\nconst B: u64 = 1 + 2\nstruct S { x: bool = true }", .BooleanLiteral)?.len() == 1
     assert after("impl T for S {\n fn f() -> Odd { a > b }\n fn g() -> Odd { true }\n}", .BooleanLiteral)?.len() == 1

@@ -417,3 +417,72 @@ test "having no tests can be fine" {
         assert command_in(root, ["-q", "--blood", "$root/blood.sh", "--allow-empty"]) == 0
     }
 }
+
+test "the same change made in two ways is tested once" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c = project(root, "namespace a\nfn f(x: Option<bool>) {\n    if x ?? false { g() }\n    while x ?? false { g() }\n    if x ?? true { g() }\n    if a && x ?? false { g() }\n}\nfn h(x: Option<u64>) -> u64 { x ?? 0 }\n")?
+        c.mutate = ["a.blood"]
+        c.mutators = ["ConditionalExpression", "FallbackOperator", "FunctionBody"]
+        let seen = ["${m.from.line} ${m.edit.mutator.name()} ${m.edit.replacement}" for m in plan(root, c)?.mutants]
+        assert seen == [
+            "2 FunctionBody ", "3 FallbackOperator ", "3 ConditionalExpression true", "4 FallbackOperator ", "5 FallbackOperator "
+            "5 ConditionalExpression false", "6 FallbackOperator ", "6 ConditionalExpression true", "8 FunctionBody  0 ", "8 FunctionBody  1 "
+        ]
+        // Only if the other one is really there.
+        c.mutators = ["ConditionalExpression"]
+        assert plan(root, c)?.mutants.len() == 7
+        c.mutators = ["FallbackOperator"]
+        assert plan(root, c)?.mutants.len() == 5
+        c.mutators = ["ConditionalExpression", "FallbackOperator"]
+        c.mutate = ["a.blood:4"]
+        put(root, "a.blood", "namespace a\nfn f(x: Option<bool>) {\n    // pathogen disable next-line FallbackOperator\n    if x ?? false { g() }\n}\n")?
+        assert [m.edit.mutator.name() for m in plan(root, c)?.mutants if m.ignored is .None] == ["ConditionalExpression", "ConditionalExpression"]
+    }
+}
+
+test "leaving everything out says so" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c = project(root, CODE)?
+        c.mutate = ["a.blood", "!*.blood"]
+        assert plan_error(root, c)?.contains("is left out")
+        c.mutate = ["../a.blood"]
+        assert plan_error(root, c)?.contains("isn't in the project")
+        c.mutate = ["$root/a.blood:4"]
+        c.exclude = ["$root/b.blood"]
+        assert [m.from.line for m in plan(root, c)?.mutants] == [4]
+    }
+}
+
+/// A stderr whose reader is gone.
+layer Unread: std.sys.Stdio {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }
+    fn write_out(_b: [u8]) fails { std.sys.IoError } {}
+    fn write_err_bytes(_b: [u8]) fails { std.sys.IoError } { fail std.sys.IoError { kind: .BrokenPipe, path: "<stderr>" } }
+    fn eprintln(_s: str) {}
+    fn is_tty(_fd: i32) -> bool { false }
+}
+
+test "a run ends when nobody reads its progress" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c = project(root, CODE)?
+        provide { Unread } {
+            let ended = try {
+                let _ = run(root, c, true)?
+                false
+            } catch {
+                std.sys.IoError { kind, .. } => kind is .BrokenPipe
+                _ => false
+            }
+            assert ended && run(root, c, false)?.outcomes.len() == 5
+        }
+    }
+}

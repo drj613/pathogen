@@ -47,12 +47,14 @@ test "a copy has the code and links but not the history or the skipped folder" {
         let t = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move t)
         let root = t.path()
-        for f in ["in/a/b.blood", "in/.git/x", "in/.blood/y", "in/out/z"] { put(root, f, f)? }
+        for f in ["in/a/b.blood", "in/.git/x", "in/.blood/y", "in/out/z", "in/tmp/.pathogen-.blood-tmp-1-0/0/x", "in/tmp/kept"] { put(root, f, f)? }
         std.sys.Fs.symlink("a/b.blood", "$root/in/link")?
         copy_tree("$root/in", "$root/to", ["out"], false)?
         assert std.sys.Fs.read_text("$root/to/a/b.blood")? == "in/a/b.blood"
         assert std.sys.Fs.read_link("$root/to/link")? == "a/b.blood"
         assert !exists("$root/to/.git") && !exists("$root/to/.blood") && !exists("$root/to/out")
+        // `TMPDIR` may be in the project.
+        assert exists("$root/to/tmp/kept") && !exists("$root/to/tmp/.pathogen-.blood-tmp-1-0")
         copy_tree("$root/in", "$root/warm", ["out"], true)?
         assert exists("$root/warm/.blood/y") && !exists("$root/warm/.git")
     }
@@ -64,17 +66,56 @@ test "member patterns" {
     assert is_member("app", "./app") && !is_member("apple", "app") && is_member("", ".")
 }
 
-fn target_error(text: str) -> bool {
+fn from_folder(start: str) -> Project { Project { root: "/no/p", start: start.clone(), members: .None } }
+
+fn target_error(text: str) -> bool needs { std.sys.Fs } {
     try {
-        let _ = target(text, "")?
+        let _ = target(text, from_folder(""))?
         false
     } catch { Problem { .. } => true }
 }
 
 test "targets may name lines" {
-    assert target("a.blood", "src")? == Target { path: "src/a.blood", first: 1, last: std.u64.MAX }
-    assert target("./src", "")?.path == "src"
-    assert target("a.blood:7", "")? == Target { path: "a.blood", first: 7, last: 7 }
-    assert target("a.blood:7-9", "")? == Target { path: "a.blood", first: 7, last: 9 }
-    assert target_error("a.blood:") && target_error("a.blood:9-7") && target_error("a.blood:0") && target_error("a.blood:x")
+    provide { std.sys.Host } {
+        let top = from_folder("")
+        assert target("a.blood", from_folder("src"))? == Target { path: "src/a.blood", first: 1, last: std.u64.MAX }
+        assert target("./src", top)?.path == "src" && target(".", top)?.path == ""
+        assert target("a.blood:7", top)? == Target { path: "a.blood", first: 7, last: 7 }
+        assert target("a.blood:7-9", top)? == Target { path: "a.blood", first: 7, last: 9 }
+        assert target_error("a.blood:") && target_error("a.blood:9-7") && target_error("a.blood:0") && target_error("a.blood:x")
+    }
+}
+
+test "targets can be anywhere in the project" {
+    provide { std.sys.Host } {
+        let p = from_folder("src/deep")
+        assert target("../a.blood:3", p)? == Target { path: "src/a.blood", first: 3, last: 3 }
+        assert target("/no/p/x/b.blood", p)?.path == "x/b.blood" && target("/no/p", p)?.path == ""
+        assert target("../**/*.blood", p)?.path == "src/**/*.blood"
+        assert target_error("../a.blood") && target_error("/no/other/a.blood") && target_error("..")
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        put(root, "in/a.blood", "")?
+        std.sys.Fs.symlink("in", "$root/link")?
+        assert Project { root: "$root/in", start: "", members: .None }.place("$root/link/a.blood") == "a.blood"
+    }
+}
+
+test "the nearest file wins, up to the root" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let top = t.path()
+        let p = Project { root: "$top/p", start: "a/b", members: .None }
+        put(top, "p/a/b/c", "")?
+        put(top, "x", "")?
+        assert p.nearest("x") is .None
+        put(top, "p/x", "")?
+        assert (p.nearest("x") ?? "") == "$top/p"
+        put(top, "p/a/x", "")?
+        assert (p.nearest("x") ?? "") == "$top/p/a"
+        put(top, "p/a/b/x", "")?
+        assert (p.nearest("x") ?? "") == "$top/p/a/b"
+    }
 }

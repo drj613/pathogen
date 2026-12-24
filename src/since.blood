@@ -27,7 +27,38 @@ fn leading_number(text: str) -> u64 {
     text[0..end].parse_u64() ?? 0
 }
 
-/// Reads a diff without context lines: for each file, the lines that are new or different now.
+/// The path in a `+++` line, `""` for none. Git puts quotes around names with special characters.
+fn new_path(line: str) -> str {
+    let name = line[4..line.len()].trim_end()
+    let plain = if name.starts_with("\"") { unquoted(name) } else { name.clone() }
+    if plain.starts_with("b/") { plain[2..plain.len()].clone() } else { "" }
+}
+
+/// Reads `"a\"b\303\274"`, a string as in C.
+fn unquoted(text: str) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 1
+    while i + 1 < text.len() {
+        let c = text.byte(i)
+        i += 1
+        if c != '\\' {
+            out.push(c)
+            continue
+        }
+        let e = text.byte(i)
+        if e >= '0' && e <= '3' && i + 3 < text.len() {
+            out.push((e - '0') * 64 + (text.byte(i + 1) - '0') * 8 + (text.byte(i + 2) - '0'))
+            i += 3
+            continue
+        }
+        out.push(match e { 'a' => 7, 'b' => 8, 't' => 9, 'n' => 10, 'v' => 11, 'f' => 12, 'r' => 13, _ => e })
+        i += 1
+    }
+    str.from_utf8(out) ?? ""
+}
+
+/// Reads a diff without context lines: for each file, the lines that are new or different now, and
+/// those around lines that are gone.
 fn read_diff(diff: str) -> Map<str, Vec<Lines>> {
     let out: Map<str, Vec<Lines>> = Map.new()
     let file = ""
@@ -38,7 +69,7 @@ fn read_diff(diff: str) -> Map<str, Vec<Lines>> {
             if line.starts_with("+") || line.starts_with("-") { left -= 1 }
             continue
         }
-        if line.starts_with("+++ ") { file = if line.starts_with("+++ b/") { line[6..line.len()].trim_end().clone() } else { "" } }
+        if line.starts_with("+++ ") { file = new_path(line) }
         if !line.starts_with("@@ -") { continue }
         // `@@ -12,3 +14,2 @@`, where `,1` is left out.
         let parts = line.split(" ")
@@ -46,10 +77,11 @@ fn read_diff(diff: str) -> Map<str, Vec<Lines>> {
         let old = count_of(parts[1])
         let new = count_of(parts[2])
         left = old + new
-        if new == 0 || file.is_empty() { continue }
+        if file.is_empty() { continue }
         let first = leading_number(parts[2][1..parts[2].len()])
         let known = out.get(file) ?? []
-        known.push(Lines { first, last: first + new - 1 })
+        // Without new lines, `first` is the one before the gap, 0 at the top.
+        known.push(if new > 0 { Lines { first, last: first + new - 1 } } else { Lines { first: std.num.max(first, 1), last: first + 1 } })
         out.insert(file.clone(), known)
     }
     out

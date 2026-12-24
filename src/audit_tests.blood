@@ -9,6 +9,13 @@ test "a test is idle if only others notice what it reaches" {
     let outcomes = [Outcome { mutant: m.clone(), verdict: v.clone() } for v in [killed, by_c, survived]]
     // Nothing is known about `d`, which reaches only what nobody noticed, nor about `e`.
     assert idle_tests(["a", "b", "c", "d", "e"], outcomes) == [IdleTest { name: "b", reached: 2 }]
+    // Running out of time is noticing, and without a name it could have been any test.
+    let late = Verdict { status: .Timeout, killed_by: ["b"], covered_by: ["b", "e"], reason: "" }
+    let all = [o.clone() for o in outcomes]
+    all.push(Outcome { mutant: m.clone(), verdict: late })
+    assert idle_tests(["a", "b", "c", "d", "e"], all) == [IdleTest { name: "e", reached: 1 }]
+    all[3].verdict.killed_by = []
+    assert idle_tests(["a", "b", "c", "d", "e"], all).is_empty()
 }
 
 test "an audit runs every test, but only looks at whole projects" {

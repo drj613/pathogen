@@ -30,7 +30,9 @@ test "nothing reached and nothing failed" {
 
 test "a slow test counts, unless another one failed" {
     assert verdict([seen("a", "9", "Timeout")])?.status is .Timeout
-    assert verdict([seen("a", "9", "Timeout"), seen("b", "8", "Failed")])?.killed_by == ["b"]
+    assert verdict([seen("a", "9", "Timeout")])?.killed_by == ["a"]
+    let both = verdict([seen("a", "9", "Timeout"), seen("b", "8", "Failed")])?
+    assert both.status is .Killed && both.killed_by == ["b", "a"] && both.reason == "why"
 }
 
 test "a refused test means the change doesn't compile" {
@@ -54,6 +56,13 @@ fn baseline_error(run: TestRun) -> str {
         let _ = Baseline.of(run)?
         ""
     } catch { Problem { message } => message.clone() }
+}
+
+test "a test that doesn't exist isn't a mistake in the code" {
+    let wrong = baseline_error(TestRun { refusals: [Refusal { name: "nope", why: "unknown test target" }] })
+    assert wrong.contains("no test `nope`") && !wrong.contains("compile")
+    assert baseline_error(TestRun { refusals: [Refusal { name: "one", why: "ambiguous: a.one, b.one" }] }).contains("`one` could be more than one")
+    assert baseline_error(TestRun { refusals: [Refusal { name: "request", why: "[load] bad" }] }).contains("doesn't compile as it is:\n[load] bad")
 }
 
 test "the tests have to pass before anything is changed" {

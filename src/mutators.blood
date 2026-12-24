@@ -409,7 +409,7 @@ fn plan_function(mut p: Edits, s: Source, f: Function) {
     let hi = s.tokens[f.close].lo
     let now = s.text[lo..hi].trim()
     for value in plain_values(f.returns) {
-        if value == now || (value == "" && f.open + 1 == f.close) { continue }
+        if value == now || (value == "\"\"" && is_empty_text(now)) || (value == "" && f.open + 1 == f.close) { continue }
         p.edits.push(Edit { mutator: .FunctionBody, lo, hi, replacement: if value == "" { "" } else { " $value " } })
     }
 }
@@ -608,4 +608,9 @@ pub fn Source.edits(s: Source) -> Vec<Edit> {
     p.edits
 }
 
-fn is_empty_text(w: str) -> bool { w == "\"\"" || w == "r\"\"" }
+/// Whether this is `""`, `r""`, `r#""#` and so on.
+fn is_empty_text(w: str) -> bool {
+    let i: u64 = if w.starts_with("r") { 1 } else { 0 }
+    while i < w.len() && w.byte(i) == '#' { i += 1 }
+    w[i..w.len()].starts_with("\"\"") && w.len() == if i > 1 { 2 * i + 1 } else { i + 2 }
+}

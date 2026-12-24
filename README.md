@@ -103,7 +103,7 @@ The choice looks random but is the same each time, and with `--max-mutants` ever
 
 ### Find tests that never notice anything
 
-`pathogen --audit-tests` lists tests that reach mutants but pass with every one of them, although other tests notice. Such a test may lack an assertion, or repeat what others check already.
+`pathogen --audit-tests` lists tests that reach mutants but pass with every one of them, although other tests notice. Such a test may lack an assertion, or repeat what others check already. Running out of time counts as noticing.
 
 Every mutant has to run against every test that reaches it, so this is slower. Run it on the whole project: with only some files, a test may look useless because the code it checks was left out. With `since` or a limit there is no audit.
 
@@ -121,7 +121,7 @@ The whole project can take a while. For a pull request, test only the lines it c
 - run: cat pathogen-report/mutation.md >> "$GITHUB_STEP_SUMMARY"
 ```
 
-If no code changed, that passes without running anything. `--since` looks at changed code, not at changed tests. `-i` handles both.
+If no code changed, that passes without running anything. Where lines were only removed, the lines around the gap count as changed. `--since` looks at changed code, not at changed tests. `-i` handles both.
 
 GitHub shows only the first ten warnings of a step, so Pathogen makes one for each line, with all its changes.
 
@@ -187,7 +187,7 @@ A comment covers a whole line, with every mutant that may turn up there later. T
 pathogen src/price.blood:12 --accept "rounding: both give the same cent"
 ```
 
-This tests line 12 and adds its survivors to `pathogen-accepted.json`. Commit that file. From then on they count as ignored, until something in their function changes. Then they're tested again, and the next `--accept` clears out the old entries. If a file has the very same function twice, Pathogen can't tell their mutants apart, so use a comment there.
+This tests line 12 and adds its survivors to `pathogen-accepted.json`, next to `pathogen.json` or in the project's root. Commit that file. From then on they count as ignored, until something in their function changes. Then they're tested again, and the next `--accept` clears out the old entries. If a file has the very same function twice, Pathogen can't tell their mutants apart, so use a comment there.
 
 Some calls aren't worth a test anywhere, such as logging. `ignoreCalls` leaves them alone, with everything in their parentheses:
 
@@ -199,7 +199,11 @@ pathogen --ignore-call eprintln --ignore-call 'log.*'
 
 ## Settings
 
-Everything in `pathogen.json` is optional. `pathogen --init` writes one with the defaults. These are the defaults:
+Everything in `pathogen.json` is optional. `pathogen --init` writes one with the defaults into the current folder.
+
+Pathogen uses the nearest `pathogen.json` from the current folder up to the project's root. Paths in it start from its own folder, those on the command line from the current one. With `--config FILE`, all paths start from the current folder.
+
+These are the defaults:
 
 ```json
 {

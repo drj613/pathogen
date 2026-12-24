@@ -99,6 +99,24 @@ fn paint(text: str, c: Colour, on: bool) -> str {
     "\u{1b}[${code}m$text\u{1b}[0m"
 }
 
+const HEX: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+
+/// A name in one line, whatever is in it. Tests can have any text as their name, and CI systems
+/// take some lines for commands.
+fn shown(name: str) -> str {
+    let out = ""
+    let lo: u64 = 0
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c >= 32 && c != 127 { continue }
+        out.push(name[lo..i])
+        out.push(match c { '\n' => "\\n", '\r' => "\\r", '\t' => "\\t", _ => "\\x${HEX[(c >> 4).to_u64()]}${HEX[(c & 15).to_u64()]}" })
+        lo = i + 1
+    }
+    out.push(name[lo..name.len()])
+    out
+}
+
 /// `1 test`, `2 tests`.
 fn counted(n: u64, what: str) -> str { if n == 1 { "1 $what" } else { "$n ${what}s" } }
 
@@ -159,11 +177,11 @@ pub fn Report.text(r: Report, colour: bool) -> str { r.text_with(colour, TextRep
 pub fn Report.text_with(r: Report, colour: bool, show: TextReporter) -> str {
     let out = if show.mutants { r.missed(colour, show.max_tests) } else { "" }
     if show.table { out.push(r.table(colour, show.skip_full)) }
-    let bare = [f.path.clone() for f in r.files if r.tally(f.path).is_bare()]
+    let bare = [shown(f.path) for f in r.files if r.tally(f.path).is_bare()]
     if !bare.is_empty() { out.push("\nNo test reaches any mutant in ${std.text.join(bare, ", ")}\n") }
     if r.audited {
         out.push("\nTests that never noticed a change: ${if r.idle.is_empty() { "none" } else { "${r.idle.len()}" }}\n")
-        for t in r.idle { out.push("  ${t.name} reaches ${counted(t.reached, "change")} that other tests noticed\n") }
+        for t in r.idle { out.push("  ${shown(t.name)} reaches ${counted(t.reached, "change")} that other tests noticed\n") }
     }
     if r.left_out > 0 { out.push("\nThe limits left out ${counted(r.left_out, "more mutant")}\n") }
     out.push("\n${counted(r.tally("").valid(), "mutant")} scored in ${r.elapsed_ms / 1000}.${r.elapsed_ms / 100 % 10} s${if r.kept > 0 { ". ${counted(r.kept, "result")} from earlier runs still ${if r.kept == 1 { "holds" } else { "hold" }}" } else { "" }}\n")
@@ -178,11 +196,11 @@ fn Report.missed(r: Report, colour: bool, most: u64) -> str {
             let m = o.mutant
             if m.file != f.path || !(o.verdict.status is .Survived | .NoCoverage) { continue }
             let what = if o.verdict.status is .Survived { "Survived" } else { "No coverage" }
-            out.push("${paint(what, .Bold, colour)} ${m.edit.mutator.name()} ${m.file}:${m.from.line}:${m.from.column}\n${difference(f, m, colour)}")
+            out.push("${paint(what, .Bold, colour)} ${m.edit.mutator.name()} ${shown(m.file)}:${m.from.line}:${m.from.column}\n${difference(f, m, colour)}")
             let by = o.verdict.covered_by
             if by.len() > 0 && most > 0 {
                 let more = if by.len() > most { " and ${by.len() - most} more" } else { "" }
-                let names = std.text.join([by[i].clone() for i in 0..std.num.min(by.len(), most)], ", ")
+                let names = std.text.join([shown(by[i]) for i in 0..std.num.min(by.len(), most)], ", ")
                 out.push(paint("Reached by $names$more\n", .Dim, colour))
             }
             out.push("\n")
@@ -194,17 +212,20 @@ fn Report.missed(r: Report, colour: bool, most: u64) -> str {
 fn Report.table(r: Report, colour: bool, skip_full: bool) -> str {
     let out = ""
     let width: u64 = 9
-    for f in r.files { width = std.num.max(width, f.path.len()) }
+    for f in r.files { width = std.num.max(width, shown(f.path).len()) }
     let head = "${pad("File", width, false)}   Score"
     for h in ["Covered", "Killed", "Timeout", "Survived", "No cov", "Errors", "Ignored"] { head.push(pad(h, 9, true)) }
     out.push("${paint(head, .Bold, colour)}\n")
     out.push(row("All files", width, r.tally(""), r.thresholds, colour))
     for f in r.files {
         let t = r.tally(f.path)
-        if t.valid() + t.errors + t.ignored > 0 && !(skip_full && t.score() == .Some(10_000)) { out.push(row(f.path, width, t, r.thresholds, colour)) }
+        if t.valid() + t.errors + t.ignored > 0 && !(skip_full && t.score() == .Some(10_000)) { out.push(row(shown(f.path), width, t, r.thresholds, colour)) }
     }
     out
 }
+
+/// A name between HTML tags or in Markdown.
+fn in_markup(name: str) -> str { shown(name).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
 
 /// For a pull request or the summary of a CI job: a table, then the mutants the tests missed.
 pub fn Report.markdown(r: Report) -> str {
@@ -215,12 +236,12 @@ pub fn Report.markdown(r: Report) -> str {
     for name in names {
         let t = r.tally(name)
         if !name.is_empty() && t.valid() + t.errors + t.ignored == 0 { continue }
-        out.push("| ${if name.is_empty() { "All files" } else { name.replace("|", "\\|") }} | ${percent(t.score())} | ${percent(t.covered_score())} | ${t.killed} | ${t.timeout} | ${t.survived} | ${t.no_coverage} | ${t.errors} | ${t.ignored} |\n")
+        out.push("| ${if name.is_empty() { "All files" } else { in_markup(name).replace("|", "\\|") }} | ${percent(t.score())} | ${percent(t.covered_score())} | ${t.killed} | ${t.timeout} | ${t.survived} | ${t.no_coverage} | ${t.errors} | ${t.ignored} |\n")
     }
     for f in r.files {
         let t = r.tally(f.path)
         if t.survived + t.no_coverage == 0 { continue }
-        out.push("\n<details>\n<summary>${f.path}: ${counted(t.survived + t.no_coverage, "mutant")} not noticed</summary>\n")
+        out.push("\n<details>\n<summary>${in_markup(f.path)}: ${counted(t.survived + t.no_coverage, "mutant")} not noticed</summary>\n")
         for o in r.outcomes {
             let m = o.mutant
             if m.file != f.path || !(o.verdict.status is .Survived | .NoCoverage) { continue }
@@ -234,7 +255,7 @@ pub fn Report.markdown(r: Report) -> str {
     }
     if !r.idle.is_empty() {
         out.push("\n<details>\n<summary>${counted(r.idle.len(), "test")} never noticed a change</summary>\n\n")
-        for t in r.idle { out.push("- `${t.name.replace("`", "'")}` reaches ${counted(t.reached, "change")} that other tests noticed\n") }
+        for t in r.idle { out.push("- `${shown(t.name).replace("`", "'")}` reaches ${counted(t.reached, "change")} that other tests noticed\n") }
         out.push("\n</details>\n")
     }
     if r.left_out > 0 { out.push("\nThe limits left out ${counted(r.left_out, "more mutant")}.\n") }

@@ -32,7 +32,7 @@ struct Observation { stop: str, detail: str = "" }
 struct Time { name: str, elapsed_ms: u64 }
 
 @derive(std.Json)
-struct Refusal { why: str = "" }
+struct Refusal { name: str = "", why: str = "" }
 
 @derive(std.Json)
 struct CheckRun { ok: bool = false, diagnostics: Vec<str> = [] }
@@ -59,7 +59,7 @@ pub enum Status {
 @derive(Eq, Show)
 pub struct Verdict {
     pub status: Status
-    /// The tests that failed.
+    /// The tests that noticed the change, by failing or by running out of time.
     pub killed_by: Vec<str>
     /// The tests that reach the change.
     pub covered_by: Vec<str>
@@ -146,13 +146,18 @@ fn TestRun.is_empty(run: TestRun) -> bool { run.choices.is_empty() && !run.refus
 /// The run without changes. Every test has to pass, or a failure would say nothing about a mutant.
 fn Baseline.of(run: TestRun) -> Baseline fails { Problem } {
     if run.is_empty() { fail Problem { message: "there are no tests to run" } }
+    for r in run.refusals {
+        if r.why == "unknown test target" { fail Problem { message: "there is no test `${shown(r.name)}`, nor a file or folder with tests" } }
+        if r.why.starts_with("ambiguous: ") { fail Problem { message: "`${shown(r.name)}` could be more than one test: use its full name" } }
+    }
     if run.refusals.len() > 0 { fail Problem { message: "the project doesn't compile as it is:\n${run.refusals[0].why}" } }
     let bad: Vec<str> = []
     let cones: Map<str, str> = Map.new()
     for c in run.choices {
         cones.insert(c.name.clone(), c.cone.clone())
         let stop = c.stop()
-        if !c.refusal.is_empty() { bad.push("${c.name}: ${c.refusal}") } else if stop == "Timeout" { bad.push("${c.name}: ran out of time (see --timeout)") } else if stop != "Complete" { bad.push("${c.name}: failed") }
+        let name = shown(c.name)
+        if !c.refusal.is_empty() { bad.push("$name: ${c.refusal}") } else if stop == "Timeout" { bad.push("$name: ran out of time (see --timeout)") } else if stop != "Complete" { bad.push("$name: failed") }
     }
     if bad.len() > 0 { fail Problem { message: "tests have to pass before anything is changed, and these don't:\n  ${std.text.join(bad, "\n  ")}" } }
     Baseline { cones, names: [c.name.clone() for c in run.choices] }
@@ -176,7 +181,7 @@ fn judge(b: Baseline, run: TestRun) -> Option<Verdict> {
     let killed_by: Vec<str> = []
     let covered_by: Vec<str> = []
     let reason = ""
-    let late = false
+    let late: Vec<str> = []
     let unclear = false
     let waiting = false
     if run.refusals.len() > 0 { return .Some(Verdict.plain(.CompileError, first_line(run.refusals[0].why))) }
@@ -195,12 +200,13 @@ fn judge(b: Baseline, run: TestRun) -> Option<Verdict> {
         if o.stop == "Failed" || o.stop == "Crash" {
             if killed_by.is_empty() { reason = first_line(o.detail) }
             killed_by.push(c.name.clone())
-        } else if o.stop == "Timeout" { late = true } else if o.stop != "Complete" {
+        } else if o.stop == "Timeout" { late.push(c.name.clone()) } else if o.stop != "Complete" {
             unclear = true
             if reason.is_empty() { reason = "${o.stop}: ${first_line(o.detail)}" }
         }
     }
-    let status = if killed_by.len() > 0 { Status.Killed } else if late { Status.Timeout } else if waiting { return .None } else if unclear { Status.RuntimeError } else if covered_by.len() > 0 { Status.Survived } else { Status.NoCoverage }
+    let status = if killed_by.len() > 0 { Status.Killed } else if late.len() > 0 { Status.Timeout } else if waiting { return .None } else if unclear { Status.RuntimeError } else if covered_by.len() > 0 { Status.Survived } else { Status.NoCoverage }
+    for n in late { killed_by.push(n.clone()) }
     .Some(Verdict { status, killed_by, covered_by, reason })
 }
 

@@ -44,17 +44,17 @@ fn Report.none(p: Plan, config: Config) -> Report {
 pub fn plan(start: str, config: Config) -> Plan needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
     config.validate()?
     let project = Project.find(start)?
-    let wanted = [target(t, project.start)? for t in config.mutate if !t.starts_with("!")]
+    let wanted = [target(t, project)? for t in config.mutate if !t.starts_with("!")]
     if wanted.is_empty() { wanted.push(Target { path: project.start.clone(), first: 1, last: std.u64.MAX }) }
-    let left_out = [join_path(project.start, std.path.normalize(e)) for e in config.exclude]
-    for t in config.mutate { if t.starts_with("!") { left_out.push(join_path(project.start, std.path.normalize(t[1..t.len()].clone()))) } }
-    for e in config.ignore_patterns { left_out.push(join_path(project.start, std.path.normalize(e))) }
+    let left_out = [project.place(e) for e in config.exclude]
+    for t in config.mutate { if t.starts_with("!") { left_out.push(project.place(t[1..t.len()].clone())) } }
+    for e in config.ignore_patterns { left_out.push(project.place(e)) }
     let changed = if config.since.is_empty() { Map<str, Vec<Lines>>.new() } else { changed_since(project.root, config.since)? }
     let files: Vec<Source> = []
     let mutants: Vec<Mutant> = []
     let used: Set<str> = Set.new()
     let present: Map<str, Set<str>> = Map.new()
-    let accepted = AcceptedList.read(join_path(project.root, join_path(project.start, ACCEPTED_FILE)))?
+    let accepted = AcceptedList.read(project.accepted_file())?
     let reasons = accepted.reasons()
     let sources = project.sources()?
     for path in sources {
@@ -78,27 +78,35 @@ pub fn plan(start: str, config: Config) -> Plan needs { std.sys.Fs, std.sys.Proc
         let keys: Set<str> = Set.new()
         for m in found { let _ = keys.insert(m.key.clone()) }
         present.insert(path.clone(), keys)
+        let text = files[files.len() - 1].text.clone()
+        // Those a later one could repeat: of the function it's in, and the last ones that start in the same place.
         let bodies: Vec<Mutant> = []
+        let near: Vec<Mutant> = []
         for m in found {
             if !config.uses(m.edit.mutator) || !here.any({ t => m.from.line >= t.first && m.from.line <= t.last }) { continue }
             if !config.since.is_empty() && !m.is_on(changed.get(path) ?? []) { continue }
-            if bodies.any({ b => b.does_same(m) }) { continue }
+            if !near.is_empty() && near[0].edit.lo != m.edit.lo { near = [] }
+            if bodies.any({ b => b.does_same(m, text) }) || near.any({ b => b.does_same(m, text) }) { continue }
             let kept = m.clone()
             kept.id = mutants.len()
             if kept.ignored is .None { if quiet_call(files[files.len() - 1], quiet, m.edit) is .Some(name) { kept.ignored = .Some("in a call to $name") } }
-            if kept.ignored is .None && !m.key.is_empty() { if reasons.contains("$path\n${m.key}") { kept.ignored = .Some(accepted_because(reasons.get("$path\n${m.key}") ?? "")) } }
-            if m.edit.mutator is .FunctionBody && kept.ignored is .None {
+            let counts = kept.ignored is .None
+            if counts && !m.key.is_empty() { if reasons.contains("$path\n${m.key}") { kept.ignored = .Some(accepted_because(reasons.get("$path\n${m.key}") ?? "")) } }
+            // An accepted one stands for the same change made in another way, too.
+            if counts && m.edit.mutator is .FunctionBody {
                 // They come first, all for the same function.
                 if !bodies.is_empty() && bodies[0].edit.lo != m.edit.lo { bodies = [] }
                 bodies.push(m.clone())
-            }
+            } else if counts { near.push(m.clone()) }
             mutants.push(kept)
         }
     }
     for t in config.mutate {
         if t.starts_with("!") { continue }
-        let path = target(t, project.start)?.path
-        if !used.contains(path) { fail Problem { message: "`$t` names no code that can be mutated" } }
+        let path = target(t, project)?.path
+        if used.contains(path) { continue }
+        if sources.any({ s => covers(path, s) }) { fail Problem { message: "all of `$t` is left out, by `exclude`, `ignorePatterns` or a `!`" } }
+        fail Problem { message: "`$t` names no code that can be mutated" }
     }
     if files.is_empty() && config.since.is_empty() { fail Problem { message: "there is no code to mutate in $start" } }
     let outdated = [a.key.clone() for a in accepted.accepted if !a.holds(sources, present)].len()
@@ -140,9 +148,9 @@ fn Store.open(p: Plan, config: Config, compiler: str, baseline: Baseline, thorou
     needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError }
 {
     let file = if config.incremental_file.is_empty() { "${config.output}/incremental.json" } else { config.incremental_file.clone() }
-    let path = std.path.join(std.path.join(p.project.root, p.project.start), file)
+    let path = std.path.normalize(std.path.join(join_path(p.project.root, p.project.start), file))
     let found = Past.read(path, compiler)?
-    if found is .None && std.sys.Fs.exists(path)? { std.sys.Stdio.eprintln("$file is from another version of Blood or Pathogen, so this run starts from scratch") }
+    if found is .None && std.sys.Fs.exists(path)? { tell("$file is from another version of Blood or Pathogen, so this run starts from scratch")? }
     let sources = p.project.sources()?
     let code = ""
     for s in sources { code.push("$s\n${std.sys.Fs.read_text("${p.project.root}/$s") ?? ""}\n") }
@@ -191,6 +199,15 @@ fn Queue.stop(mut q: Queue, why: str, end: u64) {
     q.next = end
 }
 
+/// Says something on stderr. Fails if that's a pipe nobody reads any more, as in `pathogen 2>&1 |
+/// head`: the signal for that would end the run before it could remove its copies.
+fn tell(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    try { std.sys.Stdio.write_err_bytes_no_sigpipe("$text\n")? } catch {
+        std.sys.IoError { kind: .BrokenPipe, path } => fail std.sys.IoError { kind: .BrokenPipe, path }
+        std.sys.IoError { .. } => {}
+    }
+}
+
 /// How many mutants to test at once when nobody says: one for each core. The limit is there for
 /// the disk, as every worker has a copy of the project.
 fn default_workers(width: u64) -> u64 { std.num.clamp(width, 1, 8) }
@@ -217,13 +234,13 @@ pub fn run(start: str, config: Config, progress: bool) -> Report
     let began = std.sys.Clock.now()
     let p = plan(start, config)?
     if p.mutants.is_empty() && !config.since.is_empty() {
-        if progress { std.sys.Stdio.eprintln("Nothing to mutate changed since ${config.since}") }
+        if progress { tell("Nothing to mutate changed since ${config.since}")? }
         return Report.none(p, config)
     }
-    if progress && p.outdated > 0 { std.sys.Stdio.eprintln("The code of ${counted(p.outdated, "mutant")} in $ACCEPTED_FILE has changed, so ${if p.outdated == 1 { "it's" } else { "they're" }} no longer accepted") }
+    if progress && p.outdated > 0 { tell("The code of ${counted(p.outdated, "mutant")} in $ACCEPTED_FILE has changed, so ${if p.outdated == 1 { "it's" } else { "they're" }} no longer accepted")? }
     // Which tests never notice anything shows only with every mutant and every test.
     let audit = config.audit_tests && config.since.is_empty() && !config.has_limits()
-    if progress && config.audit_tests && !audit { std.sys.Stdio.eprintln("Not looking for tests that never notice a change, as `since` or a limit leaves out mutants") }
+    if progress && config.audit_tests && !audit { tell("Not looking for tests that never notice a change, as `since` or a limit leaves out mutants")? }
     let thorough = config.disable_bail || audit
     let plain = Tool { blood: config.blood.clone(), tests: config.tests.clone(), limits: Limits { usual: config.timeout, own: Map.new() }, thorough }
     // From here on, Ctrl-C has to leave time to remove the copies. Threads started later inherit this.
@@ -231,18 +248,18 @@ pub fn run(start: str, config: Config, progress: bool) -> Report
     defer { std.sys.Signals.close(move signals) ?? () }
     let temp = std.r#test.TempDir.with_prefix("pathogen-")?
     defer std.r#test.TempDir.close_quiet(move temp)
-    let skip = [join_path(p.project.start, std.path.normalize(e)) for e in config.ignore_patterns]
-    let output = std.path.normalize(config.output)
-    if output != "." { skip.push(join_path(p.project.start, output)) }
+    let skip = [p.project.place(e) for e in config.ignore_patterns]
+    let output = p.project.place(config.output)
+    if !is_in(p.project.start, output) { skip.push(output) }
     let first = temp.join("0")?
     copy_tree(p.project.root, first, skip, false)?
     let here = join_path(first, p.project.start)
-    if progress { std.sys.Stdio.eprintln("Running the tests without changes") }
+    if progress { tell("Running the tests without changes")? }
     let cache = join_path(p.project.root, KEPT_STORE)
     let measured = if config.incremental { test_warm(plain, first, here, cache, config.timeout_factor)? } else { measure(plain, here, Map.new(), config.timeout_factor)? }
     let (unchanged, tool) = (measured.run, measured.tool)
     if config.allow_empty && unchanged.is_empty() {
-        if progress { std.sys.Stdio.eprintln("There are no tests to run") }
+        if progress { tell("There are no tests to run")? }
         return Report.none(p, config)
     }
     let baseline = Baseline.of(unchanged)?
@@ -273,7 +290,7 @@ pub fn run(start: str, config: Config, progress: bool) -> Report
     let workers = std.num.clamp(std.num.min(wanted, todo.len()), 1, 64)
     // The copies share what the first run compiled.
     for i in 1..workers { copy_tree(first, temp.join("$i")?, [], true)? }
-    if progress { std.sys.Stdio.eprintln("${counted(baseline.names.len(), "test")} passed. ${if kept > 0 { "${counted(kept, "result")} from earlier runs still ${if kept == 1 { "holds" } else { "hold" }}. " } else { "" }}${if todo.is_empty() { "Nothing left to test" } else { "Testing ${counted(todo.len(), "mutant")}, $workers at a time" }}") }
+    if progress { tell("${counted(baseline.names.len(), "test")} passed. ${if kept > 0 { "${counted(kept, "result")} from earlier runs still ${if kept == 1 { "holds" } else { "hold" }}. " } else { "" }}${if todo.is_empty() { "Nothing left to test" } else { "Testing ${counted(todo.len(), "mutant")}, $workers at a time" }}")? }
 
     let queue = std.sync.Mutex.new(Queue { next: 0, done: 0, missed: 0, problem: "", finished: false, reach: Map.new() })
     let homes = p.homes()
@@ -372,7 +389,14 @@ fn work(p: Plan, todo: Vec<u64>, steps: Map<u64, Step>, homes: Vec<str>, tool: T
             q.done += 1
             q.done
         }
-        if step > 0 && (count % step == 0 || count == todo.len()) { std.sys.Stdio.eprintln("  $count of ${todo.len()}") }
+        if step > 0 && (count % step == 0 || count == todo.len()) {
+            try { tell("  $count of ${todo.len()}")? } catch {
+                std.sys.IoError { path, kind } => {
+                    queue.with<Queue, ()> { mut q => q.stop("$path: $kind", todo.len()) }
+                    return done
+                }
+            }
+        }
     }
 }
 
@@ -405,7 +429,7 @@ fn try_tests(all: Tool, baseline: Baseline, here: str, files: Vec<str>, what: St
         let quick = if what is .Test && reach is .Some(_) && known.is_empty() { judge(baseline, tool.list(here)?) } else { Option<Verdict>.None }
         quick ?? tool.verdict(baseline, here, known)?
     } catch {
-        std.sys.IoError { kind: .TimedOut, .. } => return Verdict.plain(.Timeout, "`blood test` never ended")
+        std.sys.IoError { kind: .TimedOut, .. } => return Verdict { status: .Timeout, killed_by: [], covered_by: known, reason: "`blood test` never ended" }
         _ => ?
     }
     if what is .Ask { passed, .. } { return v.with_passed(passed, baseline) }

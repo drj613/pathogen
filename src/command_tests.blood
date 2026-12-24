@@ -103,3 +103,31 @@ test "options for what to test and how" {
     assert kept.level == "standard" && kept.allow_empty
     assert kept.since == "v1" && kept.disable_bail && kept.incremental && !kept.force && !kept.dry_run
 }
+
+test "settings are found from a subfolder, and mean what they mean at home" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let _ = project(root, CODE)?
+        for f in ["a.blood", "b.blood"] { put(root, "sub/deep/$f", std.sys.Fs.read_text("$root/$f")?)? }
+        let sub = "$root/sub/deep"
+        assert nearest_settings(sub)?.output == "pathogen-report"
+        put(root, "pathogen.json", r#"{"mutate": ["sub/*/a.blood:4", "!x"], "exclude": ["y"], "ignorePatterns": ["z"], "tests": ["a.blood", "name"], "incrementalFile": "i.json"}"#)?
+        let c = nearest_settings(sub)?
+        assert c.mutate == ["../../sub/*/a.blood:4", "!../../x"] && c.exclude == ["../../y"] && c.ignore_patterns == ["../../z"]
+        assert c.tests == ["../../a.blood", "name"] && c.incremental_file == "../../i.json" && c.output == "../../pathogen-report"
+        assert ["${m.file}:${m.from.line}" for m in plan(sub, c)?.mutants] == ["sub/deep/a.blood:4"]
+        assert nearest_settings(root)?.mutate == ["sub/*/a.blood:4", "!x"]
+        // Reports and accepted changes go where the settings are, and what the command line says is meant from here.
+        assert command_in(sub, ["b.blood", "a.blood", "-q", "--blood", "$root/blood.sh", "-i", "-r", "json", "--accept", "why"]) == 0
+        assert exists("$root/pathogen-report/mutation.json") && exists("$root/i.json") && !exists("$sub/pathogen-report")
+        assert !exists("$sub/$ACCEPTED_FILE") && AcceptedList.read("$root/$ACCEPTED_FILE")?.accepted.any({ a => a.file == "sub/deep/a.blood" })
+        assert plan(sub, Config {})?.mutants.any({ m => m.ignored is .Some(_) }) && plan(root, Config {})?.mutants.any({ m => m.ignored is .Some(_) })
+        // A nearer file wins.
+        put(root, "sub/pathogen.json", "{}")?
+        assert nearest_settings(sub)?.mutate.is_empty() && nearest_settings(sub)?.output == "../pathogen-report"
+        put(root, "sub/pathogen.json", "{")?
+        assert command_in(sub, ["-q", "--list"]) == 2
+    }
+}

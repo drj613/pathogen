@@ -34,7 +34,7 @@ struct Cli {
     @cli.Command(short: "i", help: "only test what may have changed since the last run with this option") incremental: bool,
     @cli.Command(long: "incremental-file", value_name: "FILE", help: "where to keep the results for that; default: incremental.json in the output folder") incremental_file: Option<str>,
     @cli.Command(help: "with --incremental: test everything again") force: bool,
-    @cli.Command(value_name: "FILE", help: "the settings file; default: pathogen.json") config: Option<str>,
+    @cli.Command(value_name: "FILE", help: "the settings file; default: the nearest pathogen.json, up to the project's root") config: Option<str>,
     @cli.Command(value_name: "PROGRAM", help: "the Blood compiler to use; default: blood") blood: Option<str>,
     @cli.Command(short: "q", help: "don't show progress") quiet: bool,
 }
@@ -80,11 +80,22 @@ fn list_text(p: Plan, config: Config) -> str {
     let left_out = open.len() - chosen.len()
     for m in p.mutants {
         if m.ignored is .None && !chosen.contains(m.id) { continue }
-        let note = if m.ignored is .Some(why) { if why.is_empty() { " (ignored)" } else { " (ignored: $why)" } } else { "" }
-        out.push("${m.file}:${m.from.line}:${m.from.column} ${m.edit.mutator.name()} ${m.change()}$note\n")
+        let why_not = if m.ignored is .Some(why) { if why.is_empty() { " (ignored)" } else { " (ignored: $why)" } } else { "" }
+        out.push("${shown(m.file)}:${m.from.line}:${m.from.column} ${m.edit.mutator.name()} ${m.change()}${shown(why_not)}\n")
     }
     out.push("${counted(p.mutants.len() - left_out, "mutant")} in ${counted(p.files.len(), "file")}${if left_out > 0 { ", and $left_out more left out by the limits" } else { "" }}\n")
     out
+}
+
+/// The settings of the nearest `pathogen.json`, from here up to the project's root. What it says
+/// about files is meant from its own folder.
+fn nearest_settings(start: str) -> Config needs { std.sys.Fs } fails { Problem } {
+    let .Some(dir) = Project.find(start)?.nearest(CONFIG_FILE) else { return Config {} }
+    let config = Config.read(std.path.join(dir, CONFIG_FILE))?
+    let up = relative_to(start, dir)
+    // A test target can be a file. Anything else is a name.
+    config.tests = [if !up.is_empty() && exists(std.path.join(dir, t)) { std.path.join(up, t) } else { t.clone() } for t in config.tests]
+    config.moved(up)
 }
 
 fn act(c: Cli, start: str) -> u8
@@ -96,10 +107,10 @@ fn act(c: Cli, start: str) -> u8
     if c.init {
         if exists(settings) { fail Problem { message: "${c.config ?? CONFIG_FILE} is already there" } }
         std.sys.write_text(settings, "${std.json.encode_pretty(Config {})}\n")?
-        std.sys.Stdio.eprintln("Wrote ${c.config ?? CONFIG_FILE}")
+        note("Wrote ${c.config ?? CONFIG_FILE}")
         return 0
     }
-    let config = c.over(Config.read(settings)?)
+    let config = c.over(if c.config is .Some(_) { Config.read(settings)? } else { nearest_settings(start)? })
     if c.accept is .Some(reason) {
         if reason.trim().is_empty() { fail Problem { message: "`--accept` needs a reason, for whoever reads it later" } }
         if c.list || config.dry_run { fail Problem { message: "`--accept` has to test the mutants, so it can't be used with `--list` or a dry run" } }
@@ -116,8 +127,8 @@ fn act(c: Cli, start: str) -> u8
     }
     if c.accept is .Some(reason) {
         let done = r.accept(start, reason.trim().clone())?
-        if done.added > 0 { std.sys.Stdio.eprintln("Accepted ${counted(done.added, "mutant")} in $ACCEPTED_FILE") } else if done.unclear == 0 { std.sys.Stdio.eprintln("No mutant survived, so there is nothing to accept") }
-        if done.unclear > 0 { std.sys.Stdio.eprintln("${counted(done.unclear, "mutant")} can't be accepted, as the file has the same function twice. Use a comment instead") }
+        if done.added > 0 { note("Accepted ${counted(done.added, "mutant")} in ${relative_to(start, done.path)}") } else if done.unclear == 0 { note("No mutant survived, so there is nothing to accept") }
+        if done.unclear > 0 { note("${counted(done.unclear, "mutant")} can't be accepted, as the file has the same function twice. Use a comment instead") }
     }
     for name in config.reporters {
         if name == "text" {
@@ -129,14 +140,19 @@ fn act(c: Cli, start: str) -> u8
             let path = "${config.output}/mutation.${if name == "markdown" { "md" } else { name }}"
             std.sys.Fs.make_dir_all(std.path.join(start, config.output))?
             std.sys.write_text(std.path.join(start, path), if name == "json" { r.json() } else if name == "html" { r.html() } else { r.markdown() })?
-            std.sys.Stdio.eprintln("Wrote $path")
+            note("Wrote $path")
         }
     }
     if r.passes() { return 0 }
     let (score, covered) = (r.tally("").score(), r.tally("").covered_score())
-    if !reaches(score, config.thresholds.fail_below) { std.sys.Stdio.eprintln("The score is ${percent(score)}, below ${config.thresholds.fail_below}") }
-    if !reaches(covered, config.thresholds.fail_below_covered) { std.sys.Stdio.eprintln("The score of covered code is ${percent(covered)}, below ${config.thresholds.fail_below_covered}") }
+    if !reaches(score, config.thresholds.fail_below) { note("The score is ${percent(score)}, below ${config.thresholds.fail_below}") }
+    if !reaches(covered, config.thresholds.fail_below_covered) { note("The score of covered code is ${percent(covered)}, below ${config.thresholds.fail_below_covered}") }
     1
+}
+
+/// Says something on stderr. If nobody reads it, that's fine.
+fn note(text: str) needs { std.sys.Stdio } {
+    try { tell(text)? } catch { std.sys.IoError { .. } => {} }
 }
 
 /// Prints to stdout. If nobody reads it, that's fine.
@@ -163,18 +179,18 @@ fn command_in(folder: str, args: Vec<str>) -> u8
         act(cli.Command.decode<Cli>(cli.matches(move full, args)?, cli.ROOT_CMD)?, std.sys.Fs.resolve(folder)?)?
     } catch {
         cli.Usage { kind, message, .. } => if kind is .Error { .. } {
-            std.sys.Stdio.eprintln(message.trim())
+            note(message.trim())
             2
         } else {
             say(message)
             0
         }
         Problem { message } => {
-            std.sys.Stdio.eprintln("pathogen: $message")
+            note("pathogen: $message")
             2
         }
         std.sys.IoError { path, kind } => {
-            std.sys.Stdio.eprintln("pathogen: $path: $kind")
+            note("pathogen: $path: $kind")
             2
         }
     }

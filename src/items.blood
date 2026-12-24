@@ -37,16 +37,31 @@ fn after_attribute(s: Source, at: u64) -> u64 {
     if s.word(i) == "(" && !s.tokens[i].newline { s.mates[i] + 1 } else { i }
 }
 
-/// From the token after an item's name to its `{`, skipping the braces of `needs { }` and the
-/// like. Gives the token count if the item has no body.
+/// What can follow a `{ }` that's part of a contract, such as the pattern in `requires e is .A { .. }`.
+const CONTRACT_GOES_ON: [str; 16] = ["{", "else", "&&", "||", "==", "!=", "is", ".", "??", "requires", "ensures", "needs", "fails", "from", "where", "=>"]
+
+/// From the token after an item's name to its `{`, skipping the braces of `needs { }`, of contracts
+/// and the like. Gives the token count if the item has no body.
 fn body_of(s: Source, from: u64) -> u64 {
     let end = s.tokens.len()
     let i = from
+    let contract = false
+    // After an `if` or `match` in a contract, whose block comes first.
+    let inner = false
     while i < end {
         let w = s.word(i)
         if w == "{" {
-            if !one_of(s.word(i - 1), ["needs", "fails", "from", "ensures"]) { return i }
+            let after = s.mates[i] + 1
+            let part = contract && (inner || s.word(i + 1) == ".." || (after < end && one_of(s.word(after), CONTRACT_GOES_ON)))
+            if !part && !one_of(s.word(i - 1), ["needs", "fails", "from", "ensures", "else"]) { return i }
+            inner = false
             i = s.skip(i)
+        } else if w == "requires" || w == "ensures" {
+            contract = true
+            i += 1
+        } else if contract && (w == "if" || w == "match") {
+            inner = true
+            i += 1
         } else if w == "(" || w == "[" {
             i = s.skip(i)
         } else if w == "}" || w == ";" || (s.tokens[i].newline && (one_of(w, ITEM_WORDS) || w == "@")) {

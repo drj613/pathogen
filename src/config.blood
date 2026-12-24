@@ -107,6 +107,18 @@ pub fn Config.read(path: str) -> Config needs { std.sys.Fs } fails { Problem } {
     }
 }
 
+/// Settings read in another folder, as seen from this one. `up` leads there, such as `../..`.
+fn Config.moved(move c: Config, up: str) -> Config {
+    let out = move c
+    if up.is_empty() { return out }
+    out.mutate = [if t.starts_with("!") { "!${std.path.join(up, t[1..t.len()].clone())}" } else { std.path.join(up, t) } for t in out.mutate]
+    out.exclude = [std.path.join(up, e) for e in out.exclude]
+    out.ignore_patterns = [std.path.join(up, e) for e in out.ignore_patterns]
+    out.output = std.path.join(up, out.output)
+    if !out.incremental_file.is_empty() { out.incremental_file = std.path.join(up, out.incremental_file) }
+    out
+}
+
 /// Refuses settings that can't work, before any time is spent on them.
 pub fn Config.validate(c: Config) fails { Problem } {
     for name in c.mutators { let _ = known(name)? }
