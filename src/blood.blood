@@ -7,6 +7,9 @@ struct TestRun {
     choices: Vec<Choice> = []
     refusals: Vec<Refusal> = []
     compiler_hash: str = ""
+    /// Set when Blood refuses the command itself.
+    error: str = ""
+    message: str = ""
 }
 
 /// One test. Its `cone` is a hash of all the code it can reach.
@@ -80,17 +83,27 @@ fn Tool.command(t: Tool, dir: str, verb: str) -> std.sys.Command {
 
 /// Runs the tests in `dir`. With `stop_early`, the first failure ends the run.
 fn Tool.test(t: Tool, dir: str, stop_early: bool) -> TestRun needs { std.sys.Process } fails { std.sys.IoError, Problem } {
+    t.ask(dir, if stop_early { "--fail-fast" } else { "" })?
+}
+
+/// Which tests there are and what they reach, without running any.
+fn Tool.list(t: Tool, dir: str) -> TestRun needs { std.sys.Process } fails { std.sys.IoError, Problem } { t.ask(dir, "--list")? }
+
+fn Tool.ask(t: Tool, dir: str, flag: str) -> TestRun needs { std.sys.Process } fails { std.sys.IoError, Problem } {
     let cmd = t.command(dir, "test")
-    for a in ["--timeout", "${t.timeout}"] { std.sys.arg(mut cmd, a) }
-    if stop_early { std.sys.arg(mut cmd, "--fail-fast") }
+    // Blood takes no time limit when it only lists.
+    if flag != "--list" { for a in ["--timeout", "${t.timeout}"] { std.sys.arg(mut cmd, a) } }
+    if !flag.is_empty() { std.sys.arg(mut cmd, flag) }
     for a in t.tests { std.sys.arg(mut cmd, a) }
     let out = try { std.sys.Process.run_status(cmd)? } catch {
         std.sys.IoError { kind: .NotFound, .. } => fail Problem { message: "can't find `${t.blood}`: is Blood installed and on your PATH? (see --blood)" }
         _ => ?
     }
-    try { std.json.decode<TestRun>(out.stdout)? } catch {
+    let run = try { std.json.decode<TestRun>(out.stdout)? } catch {
         std.json.Bad { .. } => fail Problem { message: "`${t.blood} test --json` gave no answer Pathogen can read. ${last_lines(out.stderr, out.stdout)}" }
     }
+    if !run.error.is_empty() && run.choices.is_empty() && run.refusals.is_empty() { fail Problem { message: "`${t.blood} test` can't do this: ${run.message}" } }
+    run
 }
 
 /// Whether all of the project compiles, tested or not.
@@ -121,6 +134,16 @@ fn Baseline.of(run: TestRun) -> Baseline fails { Problem } {
     Baseline { cones, names: [c.name.clone() for c in run.choices] }
 }
 
+/// The tests that reach the change. A run that stopped early may not say for all of them: see
+/// `TestRun.has_gaps`.
+fn Baseline.reached(b: Baseline, run: TestRun) -> Vec<str> {
+    [c.name.clone() for c in run.choices if !c.cone.is_empty() && (b.cones.get(c.name) ?? "") != c.cone]
+}
+
+/// Whether some tests came without the hash of what they reach. Blood leaves it out for tests it
+/// didn't get to.
+fn TestRun.has_gaps(run: TestRun) -> bool { run.choices.any({ c => c.cone.is_empty() }) }
+
 /// Reads a run with a mutant in place. `.None` if it stopped before it could tell.
 ///
 /// Only tests that reach the change count. Others run again when they use the outside world, and
@@ -135,6 +158,10 @@ fn judge(b: Baseline, run: TestRun) -> Option<Verdict> {
     if run.refusals.len() > 0 { return .Some(Verdict.plain(.CompileError, first_line(run.refusals[0].why))) }
     for c in run.choices {
         if !c.refusal.is_empty() { return .Some(Verdict.plain(.CompileError, first_line(c.refusal))) }
+        if c.cone.is_empty() {
+            waiting = true
+            continue
+        }
         if (b.cones.get(c.name) ?? "") == c.cone { continue }
         covered_by.push(c.name.clone())
         let .Some(o) = c.observation else {

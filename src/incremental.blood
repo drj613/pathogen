@@ -75,11 +75,23 @@ fn short_hash(text: str) -> str {
     str.from_utf8(out) ?? ""
 }
 
+/// For each mutant, which of the regions it is in. Both are in the order of the file.
+fn Source.homes(s: Source, regions: Vec<Region>, mutants: Vec<Mutant>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at: u64 = 0
+    for m in mutants {
+        while at + 1 < regions.len() && m.edit.lo >= s.tokens[regions[at + 1].start].lo { at += 1 }
+        out.push(at)
+    }
+    out
+}
+
 /// Names each mutant by the function or constant it's in and its place there, so that it's still
 /// the same one after changes elsewhere in the file. Layout and comments don't count. `""` for
 /// mutants that can't be told apart.
 fn Source.keys(s: Source, mutants: Vec<Mutant>) -> Vec<str> {
     let regions = Items.of(s).regions
+    let homes = s.homes(regions, mutants)
     let texts: Vec<str> = []
     for r in regions {
         let text = ""
@@ -88,9 +100,9 @@ fn Source.keys(s: Source, mutants: Vec<Mutant>) -> Vec<str> {
     }
     let out: Vec<str> = []
     let seen: Map<str, u64> = Map.new()
-    let at: u64 = 0
-    for m in mutants {
-        while at + 1 < regions.len() && m.edit.lo >= s.tokens[regions[at + 1].start].lo { at += 1 }
+    for k in 0..mutants.len() {
+        let m = mutants[k]
+        let at = homes[k]
         let r = regions[at]
         let first: u64 = 0
         let last: u64 = 0

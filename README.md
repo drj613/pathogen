@@ -202,7 +202,7 @@ for o in report.outcomes {
 1. Pathogen copies your project to a temporary folder, one copy for each worker. Your own files are only read; Pathogen writes only its reports and, with `-i`, `.blood/pathogen`.
 2. It runs all tests once without changes. They have to pass.
 3. For each mutant it changes one file in a copy, runs `blood test`, and puts the file back. Blood only compiles and runs again what the change affects.
-4. `blood test --json` gives each test a hash of all the code it can reach. If a mutant changes no test's hash, no test covers it. A failure in a test whose hash didn't change isn't held against the mutant.
+4. `blood test --json` gives each test a hash of all the code it can reach. If a mutant changes no test's hash, no test covers it. A failure in a test whose hash didn't change isn't held against the mutant. All mutants in one function are reached by the same tests, so after the first one, only those tests run for the rest.
 
 Stryker builds all mutants into one program and switches between them. Blood tracks effects in types, so a switch like that wouldn't compile inside a pure function.
 

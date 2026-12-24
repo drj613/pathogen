@@ -137,7 +137,26 @@ fn Store.save(s: Store, p: Plan, verdicts: Map<u64, Verdict>) needs { std.sys.Fs
 }
 
 /// Which mutant to test next, and what stopped the run if something did.
-struct Queue { next: u64, done: u64, missed: u64, problem: str, finished: bool }
+///
+/// `reach` has the tests that reach a function or constant, once one of its mutants told. They're
+/// the same for all of its mutants, as changing a body doesn't change who calls it.
+struct Queue { next: u64, done: u64, missed: u64, problem: str, finished: bool, reach: Map<str, Vec<str>> }
+
+/// Remembers which tests reach `home`, if the verdict on one of its mutants says.
+fn Queue.learn(mut q: Queue, home: str, v: Verdict) {
+    let known = q.reach.get(home) ?? []
+    if known.is_empty() && (v.status is .NoCoverage || !v.covered_by.is_empty()) { q.reach.insert(home.clone(), v.covered_by.clone()) }
+}
+
+/// The function or constant each mutant is in.
+fn Plan.homes(p: Plan) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in p.files {
+        let own = [m.clone() for m in p.mutants if m.file == f.path]
+        for at in f.homes(Items.of(f).regions, own) { out.push("${f.path} $at") }
+    }
+    out
+}
 
 const STOPPED: str = "stopped"
 
@@ -212,14 +231,15 @@ pub fn run(start: str, config: Config, progress: bool) -> Report
     for i in 1..workers { copy_tree(first, temp.join("$i")?, "", true)? }
     if progress { std.sys.Stdio.eprintln("${counted(baseline.names.len(), "test")} passed. ${if kept > 0 { "${counted(kept, "result")} from earlier runs still ${if kept == 1 { "holds" } else { "hold" }}. " } else { "" }}${if todo.is_empty() { "Nothing left to test" } else { "Testing ${counted(todo.len(), "mutant")}, $workers at a time" }}") }
 
-    let queue = std.sync.Mutex.new(Queue { next: 0, done: 0, missed: 0, problem: "", finished: false })
+    let queue = std.sync.Mutex.new(Queue { next: 0, done: 0, missed: 0, problem: "", finished: false, reach: Map.new() })
+    let homes = p.homes()
     let base = temp.path().clone()
     // How often to say how far along it is, 0 for never.
     let live = progress && std.sys.Stdio.is_tty(2)
     let step = if progress && !live { todo.len() / 10 + 1 } else { 0 }
     let parts = scope {
         let all = fork {
-            let made = std.tasks.run_workers(workers) { w => work(p, todo, steps, tool, baseline, queue, "$base/$w", step) }
+            let made = std.tasks.run_workers(workers) { w => work(p, todo, steps, homes, tool, baseline, queue, "$base/$w", step) }
             queue.with<Queue, ()> { mut q => q.finished = true }
             made
         }
@@ -270,7 +290,7 @@ pub fn run(start: str, config: Config, progress: bool) -> Report
 }
 
 /// Tests mutants in one copy of the project until none are left.
-fn work(p: Plan, todo: Vec<u64>, steps: Map<u64, Step>, tool: Tool, baseline: Baseline, queue: std.sync.Mutex<Queue>, copy: str, step: u64) -> Vec<(u64, Verdict)>
+fn work(p: Plan, todo: Vec<u64>, steps: Map<u64, Step>, homes: Vec<str>, tool: Tool, baseline: Baseline, queue: std.sync.Mutex<Queue>, copy: str, step: u64) -> Vec<(u64, Verdict)>
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio }
 {
     let done: Vec<(u64, Verdict)> = []
@@ -281,13 +301,17 @@ fn work(p: Plan, todo: Vec<u64>, steps: Map<u64, Step>, tool: Tool, baseline: Ba
         }
         if at >= todo.len() { return done }
         let id = todo[at]
-        let answer = try { Result<Verdict, str>.Ok { value: test_one(p, tool, baseline, copy, p.mutants[id], steps.get(id) ?? .Test)? } } catch {
+        let reach = queue.with<Queue, Option<Vec<str>>> { mut q => if q.reach.contains(homes[id]) { .Some(q.reach.get(homes[id]) ?? []) } else { .None } }
+        let answer = try { Result<Verdict, str>.Ok { value: test_one(p, tool, baseline, copy, p.mutants[id], steps.get(id) ?? .Test, reach)? } } catch {
             Problem { message } => Result<Verdict, str>.Err { error: message.clone() }
             std.sys.IoError { path, kind } => Result<Verdict, str>.Err { error: "$path: $kind" }
         }
         match answer {
             .Ok { value } => {
-                if value.status is .Survived | .NoCoverage { queue.with<Queue, ()> { mut q => q.missed += 1 } }
+                queue.with<Queue, ()> { mut q =>
+                    if value.status is .Survived | .NoCoverage { q.missed += 1 }
+                    if (steps.get(id) ?? .Test) is .Test { q.learn(homes[id], value) }
+                }
                 done.push((id, value.clone()))
             }
             .Err { error } => {
@@ -305,7 +329,7 @@ fn work(p: Plan, todo: Vec<u64>, steps: Map<u64, Step>, tool: Tool, baseline: Ba
 
 /// Puts one mutant into a copy of the project, tests it, and takes it out again. A failure ends the
 /// whole run, so no other mutant meets a copy that wasn't put right.
-fn test_one(p: Plan, tool: Tool, baseline: Baseline, copy: str, m: Mutant, what: Step) -> Verdict
+fn test_one(p: Plan, tool: Tool, baseline: Baseline, copy: str, m: Mutant, what: Step, reach: Option<Vec<str>>) -> Verdict
     needs { std.sys.Fs, std.sys.Process }
     fails { Problem, std.sys.IoError }
 {
@@ -313,21 +337,37 @@ fn test_one(p: Plan, tool: Tool, baseline: Baseline, copy: str, m: Mutant, what:
     let source = ""
     for f in p.files { if f.path == m.file { source = f.text.clone() } }
     std.sys.write_text(path, apply(source, m.edit))?
-    let v = try_tests(tool, baseline, join_path(copy, p.project.start), what)?
+    let v = try_tests(tool, baseline, join_path(copy, p.project.start), what, reach)?
     std.sys.write_text(path, source)?
     v
 }
 
-fn try_tests(all: Tool, baseline: Baseline, here: str, what: Step) -> Verdict needs { std.sys.Process } fails { Problem, std.sys.IoError } {
-    let tool = if what is .Ask { tests, .. } { Tool { blood: all.blood.clone(), tests: tests.clone(), timeout: all.timeout, thorough: all.thorough } } else { all }
-    let first = try { judge(baseline, tool.test(here, !tool.thorough)?) } catch {
+/// Tests what's in `here`. `reach` has the tests that reach the changed function, if that's known.
+fn try_tests(all: Tool, baseline: Baseline, here: str, what: Step, reach: Option<Vec<str>>) -> Verdict needs { std.sys.Process } fails { Problem, std.sys.IoError } {
+    let known = reach.clone() ?? []
+    let tests = if what is .Ask { tests, .. } { tests.clone() } else if known.is_empty() { all.tests.clone() } else { known.clone() }
+    let tool = Tool { blood: all.blood.clone(), tests, timeout: all.timeout, thorough: all.thorough }
+    let v = try {
+        // Nothing reached this function so far. If that's true for this mutant too, there's nothing to run.
+        let quick = if what is .Test && reach is .Some(_) && known.is_empty() { judge(baseline, tool.list(here)?) } else { Option<Verdict>.None }
+        quick ?? tool.verdict(baseline, here, known)?
+    } catch {
         std.sys.IoError { kind: .TimedOut, .. } => return Verdict.plain(.Timeout, "`blood test` never ended")
         _ => ?
     }
-    // Stopping at the first failure is quicker, but that failure may have nothing to do with the mutant.
-    let v = first ?? (judge(baseline, tool.test(here, false)?) ?? Verdict.plain(.RuntimeError, "some tests never ran"))
     if what is .Ask { passed, .. } { return v.with_passed(passed, baseline) }
     // `blood test` doesn't compile code that no test reaches.
     if v.status is .NoCoverage && !tool.compiles(here)? { return Verdict.plain(.CompileError, "") }
     v
+}
+
+fn Tool.verdict(t: Tool, baseline: Baseline, here: str, known: Vec<str>) -> Verdict needs { std.sys.Process } fails { Problem, std.sys.IoError } {
+    let run = t.test(here, !t.thorough)?
+    if judge(baseline, run) is .Some(v) {
+        if v.covered_by.is_empty() || !run.has_gaps() { return v.clone() }
+        let covered_by = if known.is_empty() { baseline.reached(t.list(here)?) } else { known.clone() }
+        return Verdict { status: v.status, killed_by: v.killed_by.clone(), covered_by, reason: v.reason.clone() }
+    }
+    // Stopping at the first failure is quicker, but that failure may have nothing to do with the mutant.
+    judge(baseline, t.test(here, false)?) ?? Verdict.plain(.RuntimeError, "some tests never ran")
 }

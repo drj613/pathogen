@@ -150,7 +150,7 @@ test "one worker for each core, within reason" {
 }
 
 test "a request to stop wins over other problems" {
-    let q = Queue { next: 0, done: 0, missed: 0, problem: "", finished: false }
+    let q = Queue { next: 0, done: 0, missed: 0, problem: "", finished: false, reach: Map.new() }
     q.stop("first", 9)
     q.stop("second", 9)
     assert q.problem == "first" && q.next == 9
@@ -228,5 +228,74 @@ test "blood gets the tests, the time limit and when to stop" {
         put(root, "blood.sh.log", "")?
         let _ = run(root, c, false)?
         assert std.sys.Fs.read_text("$root/blood.sh.log")?.ends_with("\ntest --json --timeout 7 one two\n")
+    }
+}
+
+/// Stands in for `blood` as well: `one` reaches the function on line 2 and fails unless it says
+/// `+`, `two` reaches the one on line 3, and nothing reaches the one on line 4. After a failure
+/// it doesn't get to `two`, and says so with an empty hash.
+const FAKE_REACH: str = r#"#!/bin/sh
+echo "$*" >> "$0.log"
+[ $1 = check ] && echo '{"ok":true}' && exit
+case "$*" in *--timeout*--list*|*--list*--timeout*) echo '{"ok":false,"error":"bad_operand","message":"no"}'; exit 1 ;; esac
+one=$(sed -n 2p a.blood | cksum)
+two=$(sed -n 3p a.blood | cksum)
+seen='"observation":{"stop":"Complete","detail":""}'
+first=$seen
+sed -n 2p a.blood | grep -q "+" || first='"observation":{"stop":"Failed","detail":""}'
+case "$*" in
+*--list*) first='"observation":null'; seen=$first ;;
+*--fail-fast*) [ "$first" != "$seen" ] && two= && seen='"observation":null' ;;
+esac
+a="{\"name\":\"one\",\"cone\":\"$one\",\"refusal\":\"\",$first}"
+b="{\"name\":\"two\",\"cone\":\"$two\",\"refusal\":\"\",$seen}"
+case "$*" in
+*one) echo "{\"choices\":[$a],\"refusals\":[]}" ;;
+*two) echo "{\"choices\":[$b],\"refusals\":[]}" ;;
+*) echo "{\"choices\":[$a,$b],\"refusals\":[]}" ;;
+esac
+"#
+
+test "one mutant tells which tests the others in its function need" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c = project(root, "namespace a\nfn f(a: u64) -> u64 { a + a / 2 }\nfn g(a: u64) -> u64 { a + a / 2 }\nfn h(a: u64) -> u64 { a + a / 2 }\n")?
+        put(root, "blood.sh", FAKE_REACH)?
+        c.mutate = ["a.blood"]
+        c.mutators = ["ArithmeticOperator"]
+        c.workers = 1
+        let r = run(root, c, false)?
+        assert [o.verdict.covered_by.clone() for o in r.outcomes] == [["one"], ["one"], ["two"], ["two"], [], []]
+        assert verdicts(r) == ["Killed", "Survived", "Survived", "Survived", "NoCoverage", "NoCoverage"]
+        let all = "test --json --timeout 10"
+        assert std.sys.Fs.read_text("$root/blood.sh.log")?.split("\n") == [
+            all.clone(), "check --json"
+            "$all --fail-fast", "test --json --list", "$all --fail-fast one"
+            "$all --fail-fast", "$all --fail-fast two"
+            "$all --fail-fast", "check --json", "test --json --list", "check --json", ""
+        ]
+    }
+}
+
+test "a command blood refuses isn't a project without tests" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        put(root, "blood.sh", "#!/bin/sh\necho '{\"ok\":false,\"error\":\"bad_operand\",\"message\":\"no such flag\"}'\nexit 1\n")?
+        let cmd = std.sys.command("chmod")
+        for a in ["+x", "$root/blood.sh"] { std.sys.arg(mut cmd, a) }
+        let _ = std.sys.Process.run_status(cmd)?
+        let tool = Tool { blood: "$root/blood.sh", tests: [], timeout: 10, thorough: false }
+        let said = try {
+            let _ = tool.list(root)?
+            ""
+        } catch {
+            Problem { message } => message.clone()
+            _ => ?
+        }
+        assert said.contains("can't do this: no such flag")
     }
 }
