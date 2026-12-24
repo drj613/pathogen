@@ -7,11 +7,13 @@ const FAKE: str = r#"#!/bin/sh
 cone=$(cksum < a.blood)
 stop=Complete
 grep -q "a + b" a.blood || stop=Failed
-grep -q "true" b.blood && [ $1 = check ] && echo '{"ok":false}' && exit 1
+grep -q "true" b.blood && [ $1 = check ] && echo '{"ok":false,"diagnostics":["b.blood is wrong"]}' && exit 1
 grep -q "broken" a.blood && exit 3
 grep -q "bad" .blood/x 2>/dev/null && exit 3
 mkdir -p .blood && echo fine >> .blood/x
-[ -f "$0.log" ] && echo "$*" >> "$0.log"
+said="$*"
+[ $1 = check ] && said="$1 $2 ${3##*/} ${4##*/}"
+[ -f "$0.log" ] && echo "$said" >> "$0.log"
 case $1 in
 check) echo '{"ok":true}' ;;
 test) echo "{\"choices\":[{\"name\":\"t\",\"cone\":\"$cone\",\"refusal\":\"\",\"observation\":{\"stop\":\"$stop\",\"detail\":\"\"}}],\"refusals\":[]}" ;;
@@ -223,7 +225,7 @@ test "blood gets the tests, the time limit and when to stop" {
         c.timeout = 7
         put(root, "blood.sh.log", "")?
         let _ = run(root, c, false)?
-        assert std.sys.Fs.read_text("$root/blood.sh.log")? == "test --json --timeout 7 one two\ncheck --json\ntest --json --timeout 7 --fail-fast one two\n"
+        assert std.sys.Fs.read_text("$root/blood.sh.log")? == "test --json --timeout 7 one two\ncheck --json a.blood \ntest --json --timeout 7 --fail-fast one two\n"
         c.disable_bail = true
         put(root, "blood.sh.log", "")?
         let _ = run(root, c, false)?
@@ -235,7 +237,9 @@ test "blood gets the tests, the time limit and when to stop" {
 /// `+`, `two` reaches the one on line 3, and nothing reaches the one on line 4. After a failure
 /// it doesn't get to `two`, and says so with an empty hash.
 const FAKE_REACH: str = r#"#!/bin/sh
-echo "$*" >> "$0.log"
+said="$*"
+[ $1 = check ] && said="$1 $2 ${3##*/} ${4##*/}"
+echo "$said" >> "$0.log"
 [ $1 = check ] && echo '{"ok":true}' && exit
 case "$*" in *--timeout*--list*|*--list*--timeout*) echo '{"ok":false,"error":"bad_operand","message":"no"}'; exit 1 ;; esac
 one=$(sed -n 2p a.blood | cksum)
@@ -271,10 +275,10 @@ test "one mutant tells which tests the others in its function need" {
         assert verdicts(r) == ["Killed", "Survived", "Survived", "Survived", "NoCoverage", "NoCoverage"]
         let all = "test --json --timeout 10"
         assert std.sys.Fs.read_text("$root/blood.sh.log")?.split("\n") == [
-            all.clone(), "check --json"
+            all.clone(), "check --json a.blood "
             "$all --fail-fast", "test --json --list", "$all --fail-fast one"
             "$all --fail-fast", "$all --fail-fast two"
-            "$all --fail-fast", "check --json", "test --json --list", "check --json", ""
+            "$all --fail-fast", "check --json a.blood ", "test --json --list", "check --json a.blood ", ""
         ]
     }
 }
@@ -297,5 +301,41 @@ test "a command blood refuses isn't a project without tests" {
             _ => ?
         }
         assert said.contains("can't do this: no such flag")
+    }
+}
+
+test "code that doesn't compile as it is stops the run and says why" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c = project(root, CODE)?
+        put(root, "b.blood", "namespace a\nfn on() -> bool { true && false }\n")?
+        let said = try {
+            let _ = run(root, c, false)?
+            ""
+        } catch {
+            Problem { message } => message.clone()
+            _ => ?
+        }
+        assert said.contains("finds mistakes in the code as it is:\nb.blood is wrong")
+    }
+}
+
+test "a constant that no test reaches is checked with every file, a function with its own" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c = project(root, "namespace a\nfn f() -> u64 { 1 + 1 }\nfn g() -> u64 { 1 }\nfn h(a: u64) -> u64 { a + 1 }\nconst N: u64 = 2 + 3\n")?
+        put(root, "b.blood", "namespace a\nfn i() -> u64 { 1 }\n")?
+        put(root, "blood.sh", FAKE_REACH)?
+        c.mutate = ["a.blood:4-5", "b.blood"]
+        c.workers = 1
+        c.mutators = ["ArithmeticOperator", "FunctionBody"]
+        let _ = run(root, c, false)?
+        let checks = [l.clone() for l in std.sys.Fs.read_text("$root/blood.sh.log")?.split("\n") if l.starts_with("check")]
+        assert checks[0] == "check --json a.blood b.blood" && checks.contains("check --json a.blood ") && checks.contains("check --json b.blood ")
+        assert checks[1..].any({ l => l == "check --json a.blood b.blood" })
     }
 }

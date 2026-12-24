@@ -91,6 +91,7 @@ test "strings and arrays" {
     assert body("f(\"a\", \"\")", .StringLiteral)? == ["f(\"\", \"\")", "f(\"a\", \"pathogen was here\")"]
     assert body("let x: [u8; 2] = [1, 2]", .ArrayLiteral)? == ["let x: [u8; 2] = []"]
     assert body("xs[1] + [y for y in ys][0]", .ArrayLiteral)?.is_empty()
+    assert body("f([0u8; 8])", .ArrayLiteral)?.is_empty()
 }
 
 test "methods with an opposite" {

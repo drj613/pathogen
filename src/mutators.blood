@@ -355,7 +355,8 @@ fn plan_punct(mut p: Edits, s: Source, i: u64, r: Region, in_for: bool) {
         let made = false
         let k = i + 1
         while k < close {
-            if s.word(k) == "for" { made = true }
+            // `[x; 8]` has to keep its length.
+            if s.word(k) == "for" || s.word(k) == ";" { made = true }
             k = s.skip(k)
         }
         if !typed && !made && i > r.lo && !one_of(s.word(i - 1), ["->", "<", "view", "mut"]) {

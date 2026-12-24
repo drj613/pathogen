@@ -148,12 +148,16 @@ fn Queue.learn(mut q: Queue, home: str, v: Verdict) {
     if known.is_empty() && (v.status is .NoCoverage || !v.covered_by.is_empty()) { q.reach.insert(home.clone(), v.covered_by.clone()) }
 }
 
-/// The function or constant each mutant is in.
+/// Where the files with mutants are in a copy of the project.
+fn Plan.paths(p: Plan, copy: str) -> Vec<str> { ["$copy/${f.path}" for f in p.files] }
+
+/// The function or constant each mutant is in, such as `fn src/a.blood 3`.
 fn Plan.homes(p: Plan) -> Vec<str> {
     let out: Vec<str> = []
     for f in p.files {
         let own = [m.clone() for m in p.mutants if m.file == f.path]
-        for at in f.homes(Items.of(f).regions, own) { out.push("${f.path} $at") }
+        let regions = Items.of(f).regions
+        for at in f.homes(regions, own) { out.push("${f.word(regions[at].start)} ${f.path} $at") }
     }
     out
 }
@@ -208,7 +212,7 @@ pub fn run(start: str, config: Config, progress: bool) -> Report
     let cache = join_path(p.project.root, KEPT_STORE)
     let unchanged = if config.incremental { test_warm(tool, first, here, cache)? } else { tool.test(here, false)? }
     let baseline = Baseline.of(unchanged)?
-    if !tool.compiles(here)? { fail Problem { message: "`${config.blood} check` finds mistakes in the project as it is" } }
+    if tool.mistakes(here, p.paths(first))? is .Some(why) { fail Problem { message: "`${config.blood} check` finds mistakes in the code as it is:\n$why" } }
     if config.incremental { keep_store(first, cache)? }
     let store = if config.incremental { Option<Store>.Some(Store.open(p, config, unchanged.compiler_hash, baseline)?) } else { Option<Store>.None }
     let steps: Map<u64, Step> = if store is .Some(s) && !config.force { s.past.steps(p.mutants, s.keys, s.run, baseline) } else { Map.new() }
@@ -302,7 +306,7 @@ fn work(p: Plan, todo: Vec<u64>, steps: Map<u64, Step>, homes: Vec<str>, tool: T
         if at >= todo.len() { return done }
         let id = todo[at]
         let reach = queue.with<Queue, Option<Vec<str>>> { mut q => if q.reach.contains(homes[id]) { .Some(q.reach.get(homes[id]) ?? []) } else { .None } }
-        let answer = try { Result<Verdict, str>.Ok { value: test_one(p, tool, baseline, copy, p.mutants[id], steps.get(id) ?? .Test, reach)? } } catch {
+        let answer = try { Result<Verdict, str>.Ok { value: test_one(p, tool, baseline, copy, p.mutants[id], steps.get(id) ?? .Test, reach, homes[id].starts_with("const "))? } } catch {
             Problem { message } => Result<Verdict, str>.Err { error: message.clone() }
             std.sys.IoError { path, kind } => Result<Verdict, str>.Err { error: "$path: $kind" }
         }
@@ -329,7 +333,7 @@ fn work(p: Plan, todo: Vec<u64>, steps: Map<u64, Step>, homes: Vec<str>, tool: T
 
 /// Puts one mutant into a copy of the project, tests it, and takes it out again. A failure ends the
 /// whole run, so no other mutant meets a copy that wasn't put right.
-fn test_one(p: Plan, tool: Tool, baseline: Baseline, copy: str, m: Mutant, what: Step, reach: Option<Vec<str>>) -> Verdict
+fn test_one(p: Plan, tool: Tool, baseline: Baseline, copy: str, m: Mutant, what: Step, reach: Option<Vec<str>>, shared: bool) -> Verdict
     needs { std.sys.Fs, std.sys.Process }
     fails { Problem, std.sys.IoError }
 {
@@ -337,13 +341,15 @@ fn test_one(p: Plan, tool: Tool, baseline: Baseline, copy: str, m: Mutant, what:
     let source = ""
     for f in p.files { if f.path == m.file { source = f.text.clone() } }
     std.sys.write_text(path, apply(source, m.edit))?
-    let v = try_tests(tool, baseline, join_path(copy, p.project.start), what, reach)?
+    // A constant can also break the files that use it.
+    let files: Vec<str> = if shared { p.paths(copy) } else { [path.clone()] }
+    let v = try_tests(tool, baseline, join_path(copy, p.project.start), files, what, reach)?
     std.sys.write_text(path, source)?
     v
 }
 
-/// Tests what's in `here`. `reach` has the tests that reach the changed function, if that's known.
-fn try_tests(all: Tool, baseline: Baseline, here: str, what: Step, reach: Option<Vec<str>>) -> Verdict needs { std.sys.Process } fails { Problem, std.sys.IoError } {
+/// Tests what's in `here`. `files` are the ones the change can break. `reach` has the tests that reach the changed function, if that's known.
+fn try_tests(all: Tool, baseline: Baseline, here: str, files: Vec<str>, what: Step, reach: Option<Vec<str>>) -> Verdict needs { std.sys.Process } fails { Problem, std.sys.IoError } {
     let known = reach.clone() ?? []
     let tests = if what is .Ask { tests, .. } { tests.clone() } else if known.is_empty() { all.tests.clone() } else { known.clone() }
     let tool = Tool { blood: all.blood.clone(), tests, timeout: all.timeout, thorough: all.thorough }
@@ -357,7 +363,7 @@ fn try_tests(all: Tool, baseline: Baseline, here: str, what: Step, reach: Option
     }
     if what is .Ask { passed, .. } { return v.with_passed(passed, baseline) }
     // `blood test` doesn't compile code that no test reaches.
-    if v.status is .NoCoverage && !tool.compiles(here)? { return Verdict.plain(.CompileError, "") }
+    if v.status is .NoCoverage { if tool.mistakes(here, files)? is .Some(why) { return Verdict.plain(.CompileError, first_line(why)) } }
     v
 }
 

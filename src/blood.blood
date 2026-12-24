@@ -29,8 +29,8 @@ struct Observation { stop: str, detail: str = "" }
 @derive(std.Json)
 struct Refusal { why: str = "" }
 
-@derive(std.Json, Copy)
-struct CheckRun { ok: bool = false }
+@derive(std.Json)
+struct CheckRun { ok: bool = false, diagnostics: Vec<str> = [] }
 
 /// What became of a mutant. The names are those of the mutation testing report format.
 @derive(Copy, Eq, Show)
@@ -106,10 +106,18 @@ fn Tool.ask(t: Tool, dir: str, flag: str) -> TestRun needs { std.sys.Process } f
     run
 }
 
-/// Whether all of the project compiles, tested or not.
-fn Tool.compiles(t: Tool, dir: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
-    let out = std.sys.Process.run_status(t.command(dir, "check"))?
-    try { std.json.decode<CheckRun>(out.stdout)?.ok } catch { std.json.Bad { .. } => out.status is .Code { code: 0 } }
+/// Why these files don't compile, tested or not, or `.None` if they do.
+///
+/// Checking a whole workspace can take minutes and more memory than there is.
+fn Tool.mistakes(t: Tool, dir: str, files: Vec<str>) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = t.command(dir, "check")
+    for f in files { std.sys.arg(mut cmd, f) }
+    let out = std.sys.Process.run_status(cmd)?
+    let run = try { std.json.decode<CheckRun>(out.stdout)? } catch {
+        std.json.Bad { .. } => CheckRun { ok: out.status is .Code { code: 0 }, diagnostics: [last_lines(out.stderr, out.stdout)] }
+    }
+    if run.ok { return .None }
+    .Some(std.text.join([run.diagnostics[i].clone() for i in 0..std.num.min(run.diagnostics.len(), 3)], "\n"))
 }
 
 fn last_lines(first: str, second: str) -> str {
