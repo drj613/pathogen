@@ -4,7 +4,7 @@
 /// editors that know Stryker know Pathogen.
 namespace pathogen
 
-pub const VERSION: str = "0.3.1"
+pub const VERSION: str = "0.3.2"
 
 @derive(std.Json, Copy)
 struct Location { start: Position, end: Position }
