@@ -3,5 +3,5 @@ Package {
     version: "0.3.2"
     src: "src"
     caps: [.Fs, .Process, .Env, .Clock, .Stdio, .Scheduler]
-    test_deps: [Dep { name: "crip", source: .Git { url: "https://github.com/drj613/crip.git", rev: "1d39b685518c9b3b847fa6443e6d2e22e053af5b" } }]
+    test_deps: [Dep { name: "crip", source: .Git { url: "https://github.com/drj613/crip.git", tag: "v0.5.0" } }]
 }
