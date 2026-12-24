@@ -1,0 +1,97 @@
+/// The world crip attacks: a small project, a `blood` and a `git` that only exist in memory.
+///
+/// Every scene leaves out `TimedOut` for `blood`: that's its limit of 15 minutes, and a mutant that
+/// takes so long counts as noticed on purpose.
+namespace pathogen
+
+/// Turns what Pathogen uses against it.
+@derive(crip.FsRival, crip.ProcessRival, crip.EnvRival, crip.StdioRival, crip.SignalsRival)
+struct Foe {}
+
+const A: str = "namespace a\nfn add(a: u64, b: u64) -> u64 {\n    let on = true\n    a + b\n}\n"
+const A2: str = "namespace a\nfn add(a: u64, b: u64) -> u64 {\n    let on = false\n    1 + a + b\n}\n"
+/// No test reaches this, and changed to `true` it compiles only with A2.
+const C: str = "namespace a\nfn idle(n: u64) -> bool { n > 7 }\n"
+const B: str = "namespace a\nfn twice(n: u64) -> u64 { n * 2 }\n"
+
+/// `ta` reaches a.blood and wants `a + b`, `tb` reaches b.blood and wants `n * 2`. The store counts how
+/// often it was used, and nothing else may be in it.
+layer Tools: std.sys.Process needs { std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        if !std.sys.Fs.exists(cmd.cwd)? { fail std.sys.IoError { kind: .NotFound, path: cmd.cwd.clone() } }
+        if cmd.program == "git" { return git_says(cmd) }
+        let store = "${cmd.cwd}/.blood/x"
+        let used = if std.sys.Fs.exists(store)? { try { std.sys.Fs.read_text(store)? } catch { _ => "bad" } } else { "fine\n" }
+        if used.replace("fine\n", "") != "" || used.is_empty() { return std.sys.Output { status: .Code { code: 3 }, stdout: "", stderr: "the store is damaged" } }
+        std.sys.Fs.make_dir_all("${cmd.cwd}/.blood")?
+        std.sys.Fs.write(store, std.bytes.of_str("${used}fine\n"))?
+        let a = try { std.sys.Fs.read_text("${cmd.cwd}/a.blood")? } catch { _ => "" }
+        let b = try { std.sys.Fs.read_text("${cmd.cwd}/b.blood")? } catch { _ => "" }
+        let c = try { std.sys.Fs.read_text("${cmd.cwd}/c.blood")? } catch { _ => "" }
+        if cmd.args[0] == "check" && c.contains("true") && !a.contains("1 + a") { return std.sys.Output { status: .Code { code: 1 }, stdout: "{\"ok\":false,\"diagnostics\":[\"no true here\"]}", stderr: "" } }
+        if cmd.args[0] == "check" { return std.sys.Output { status: .Code { code: 0 }, stdout: "{\"ok\":true}", stderr: "" } }
+        let list = cmd.args.contains("--list")
+        let ta = choice("ta", a, a.contains("a + b"), list)
+        let tb = choice("tb", b, b.contains("n * 2"), list)
+        std.sys.Output { status: .Code { code: 0 }, stdout: "{\"choices\":[$ta,$tb],\"refusals\":[],\"compiler_hash\":\"c1\",\"slowest\":[{\"name\":\"ta\",\"elapsed_ms\":3},{\"name\":\"tb\",\"elapsed_ms\":4}]}", stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "/bin/me" }
+    fn pid() -> u32 { 7 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+fn choice(name: str, text: str, good: bool, list: bool) -> str {
+    let seen = if list { "null" } else { "{\"stop\":\"${if good { "Complete" } else { "Failed" }}\",\"detail\":\"\"}" }
+    "{\"name\":\"$name\",\"cone\":\"${short_hash(text)}\",\"refusal\":\"\",\"observation\":$seen}"
+}
+
+fn git_says(cmd: std.sys.Command) -> std.sys.Output {
+    let said = if cmd.args.contains("merge-base") { "abc\n" } else if cmd.args.contains("diff") { "diff --git a/a.blood b/a.blood\n--- a/a.blood\n+++ b/a.blood\n@@ -4 +4 @@\n" } else { "" }
+    std.sys.Output { status: .Code { code: 0 }, stdout: said, stderr: "" }
+}
+
+fn world() needs { std.sys.Fs } {
+    for d in ["/tmp", "/w/p"] { std.sys.Fs.make_dir_all(d) ?? () }
+    std.sys.write_text("/w/p/package.blood", "Package { name: \"a\" }") ?? ()
+    std.sys.write_text("/w/p/a.blood", A) ?? ()
+    std.sys.write_text("/w/p/b.blood", B) ?? ()
+    std.sys.write_text("/w/p/c.blood", C) ?? ()
+}
+
+fn settings() -> Config { Config { workers: 2 } }
+
+fn lines_of(r: Report) -> str {
+    let out = "tests ${std.text.join(r.tests, ",")}\n"
+    for o in r.outcomes { out.push("${o.mutant.file}:${o.mutant.from.line} ${o.mutant.edit.mutator.name()} -> ${o.mutant.edit.replacement}: ${status_name(o.verdict.status)} by ${std.text.join(o.verdict.killed_by, ",")} of ${std.text.join(o.verdict.covered_by, ",")}\n") }
+    out
+}
+
+/// What a run says, or why it couldn't.
+fn attempt(c: Config, progress: bool) -> Result<str, str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+{
+    try { Result<str, str>.Ok { value: lines_of(run("/w/p", c, progress)?) } } catch {
+        Problem { message } => Result<str, str>.Err { error: message.clone() }
+        std.sys.IoError { path, kind } => Result<str, str>.Err { error: "$path: $kind" }
+    }
+}
+
+fn text_at(path: str) -> str needs { std.sys.Fs } { try { std.sys.Fs.read_text(path)? } catch { _ => "(none)" } }
+
+fn names_in(dir: str) -> str needs { std.sys.Fs } {
+    let all = [e.name.clone() for e in std.sys.Fs.list(dir) ?? []]
+    all.sort()
+    std.text.join(all, " ")
+}
+
+/// Where two texts first differ.
+fn differ(want: str, got: str) -> str {
+    let (w, g) = (want.split("\n"), got.split("\n"))
+    for i in 0..std.num.max(w.len(), g.len()) {
+        let (x, y) = (if i < w.len() { w[i].clone() } else { "-" }, if i < g.len() { g[i].clone() } else { "-" })
+        if x != y { return "`$y` for `$x`" }
+    }
+    "nothing"
+}

@@ -1,0 +1,97 @@
+/// Someone else at work during a run.
+namespace pathogen
+
+/// Someone runs Pathogen on the same project in another terminal.
+layer OtherRun: crip.Meanwhile needs { std.sys.Fs, std.sys.Process } {
+    fn act() {
+        provide { std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Stdio.Null, std.sys.Signals.Test, std.tasks.Tasks.Deterministic } {
+            std.sys.Env.Test.set("TMPDIR", "/tmp")
+            let _ = attempt(again(), false)
+        }
+    }
+}
+
+/// Someone goes on editing.
+layer Editor: crip.Meanwhile needs { std.sys.Fs } {
+    fn act() { std.sys.write_text("/w/p/a.blood", A2) ?? () }
+}
+
+/// Someone presses Ctrl-C.
+shareable service Key {
+    fn press()
+    fn take() -> bool
+}
+
+layer OneKey: Key {
+    let down: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex(false)
+    fn press() { down.with_mutex { x => x = true } }
+    fn take() -> bool { down.with_mutex { x => let was = x; x = false; was } }
+}
+
+layer Stop: crip.Meanwhile needs { Key } { fn act() { Key.press() } }
+
+layer Keyed: std.sys.Signals needs { std.sys.Signals, Key } {
+    fn try_recv(w: std.sys.SignalWatcher) -> Option<std.sys.Signal> fails { std.sys.IoError } { if Key.take() { .Some(.Int) } else { std.sys.Signals.try_recv(w)? } }
+    ..
+}
+
+test "crip: two incremental runs can go on at once" {
+    provide { crip.Plot.Live } {
+        let r = crip.assault("two at once", .{ skip: ["refuse", "lie", "twist", "outage"] }) {
+            provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Signals.Test, std.tasks.Tasks.Deterministic } {
+                world()
+                std.sys.Env.Test.set("TMPDIR", "/tmp")
+                provide { Tools } {
+                    if attempt(again(), false) is .Err(e) { return .Some("the first run fails: $e") }
+                    std.sys.write_text("/w/p/a.blood", A2) ?? ()
+                    let said = provide { OtherRun, crip.Plot.Shared } { provide { Foe.Fs, Foe.Process } { attempt(again(), false) } }
+                    crip.Plot.truce()
+                    let .Ok(want) = attempt(settings(), false) else { return .Some("no run works any more") }
+                    match said { .Ok(got) => if got != want { return .Some("wrong report: ${differ(want, got)}") }, .Err(e) => return .Some("this run fails: $e") }
+                    next_run(again())
+                }
+            }
+        }
+        r.assert_survived()
+    }
+}
+
+test "crip: a run is about one version of the code, whoever edits it" {
+    provide { crip.Plot.Live } {
+        let r = crip.assault("editing", .{ skip: ["refuse", "lie", "twist", "outage"] }) {
+            provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Signals.Test, std.tasks.Tasks.Deterministic } {
+                world()
+                std.sys.Env.Test.set("TMPDIR", "/tmp")
+                provide { Tools } {
+                    let old = attempt(settings(), false)
+                    let said = provide { Editor, crip.Plot.Shared } { provide { Foe.Fs, Foe.Process } { attempt(again(), false) } }
+                    crip.Plot.truce()
+                    let new = attempt(settings(), false)
+                    if said is .Ok(got) && old is .Ok(x) && new is .Ok(y) && got != x && got != y { return .Some("a report on neither version") }
+                    next_run(again())
+                }
+            }
+        }
+        r.assert_survived()
+    }
+}
+
+test "crip: Ctrl-C at any time leaves nothing behind" {
+    provide { crip.Plot.Live } {
+        let r = crip.assault("ctrl-c", .{ skip: ["refuse", "lie", "twist", "outage"] }) {
+            provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Signals.Test, std.tasks.Tasks.Deterministic } {
+                world()
+                std.sys.Env.Test.set("TMPDIR", "/tmp")
+                provide { Tools } {
+                    let said = provide { OneKey, Stop, crip.Plot.Shared } { provide { Foe.Fs, Foe.Process, Keyed } { attempt(again(), false) } }
+                    crip.Plot.truce()
+                    if !names_in("/tmp").is_empty() { return .Some("copies are left in /tmp") }
+                    let .Ok(want) = attempt(settings(), false) else { return .Some("no run works any more") }
+                    if said is .Ok(got) && got != want { return .Some("wrong report: ${differ(want, got)}") }
+                    next_run(again())
+                }
+            }
+        }
+        r.assert_survived()
+    }
+}

@@ -1,0 +1,12 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "crip"
+      url: "https://github.com/drj613/crip.git"
+      version: "0.5.0"
+      commit: "1d39b685518c9b3b847fa6443e6d2e22e053af5b"
+      hash: "blake3:f761db98e0017020bd775c817afb894646d1f2f7c5513e2539aada88be226c8d"
+      test_only: true
+    }
+  ]
+}

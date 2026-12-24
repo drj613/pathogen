@@ -1,0 +1,73 @@
+/// The command line: the exit code has to tell whether what it wrote is right.
+namespace pathogen
+
+const OLD_LIST: str = "{\"accepted\": [{\"file\": \"b.blood\", \"mutator\": \"X\", \"before\": \"x\", \"after\": \"y\", \"reason\": \"old\", \"key\": \"k\"}]}"
+
+/// What one command came to.
+struct Said { code: u8, files: str, accepted: str }
+
+/// Runs a command on a project where the file `name` says `text`. With `attacked`, crip gets at it.
+fn told(args: Vec<str>, name: str, text: str, attacked: bool) -> Said
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, std.sys.Env.TestControl, std.sys.Stdio.CaptureControl, crip.Plot }
+{
+    world()
+    std.sys.Env.Test.set("TMPDIR", "/tmp")
+    if !name.is_empty() { std.sys.write_text("/w/p/$name", text) ?? () }
+    let code = if attacked { provide { Foe.Fs, Foe.Process, Foe.Stdio, Foe.Env, Foe.Signals } { command_in("/w/p", args) } } else { command_in("/w/p", args) }
+    if attacked { crip.Plot.truce() }
+    let files = "== stdout\n${std.sys.Stdio.Capture.stdout_text() ?? "(garbled)"}\n"
+    for n in ["pathogen-report/mutation.json", "pathogen-report/mutation.html", "pathogen-report/mutation.md", ACCEPTED_FILE, CONFIG_FILE, "a.blood"] { files.push("== $n\n${text_at("/w/p/$n")}\n") }
+    Said { code, files, accepted: text_at("/w/p/$ACCEPTED_FILE") }
+}
+
+/// What's wrong with `got`, if `want` is what it comes to without an attack.
+fn wrong(want: Said, got: Said, old: str) -> Option<str> {
+    if got.accepted != want.accepted && got.accepted != old && got.accepted != "(none)" { return .Some("the list of accepted mutants is neither the old nor the new one") }
+    if got.code == 2 { return .None }
+    if got.code != want.code { return .Some("exit code ${got.code} instead of ${want.code}") }
+    if got.files != want.files { .Some("exit code ${got.code}, but ${differ(want.files, got.files)}") } else { .None }
+}
+
+test "crip: the reports are right or the exit code is 2" {
+    provide { crip.Plot.Live } {
+        let args: Vec<str> = ["-r", "json", "-r", "html", "-r", "markdown", "-r", "text"]
+        let want = provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.sys.Signals.Test, std.tasks.Tasks.Deterministic, Tools } { told(args, "", "", false) }
+        let r = crip.assault("reports", .{ skip: ["Process.run_status(blood:TimedOut", "flipped"] }) {
+            provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.sys.Signals.Test, std.tasks.Tasks.Deterministic, Tools } { wrong(want, told(args, "", "", true), "") }
+        }
+        r.assert_survived()
+    }
+}
+
+test "crip: accepting loses nothing that was accepted before" {
+    provide { crip.Plot.Live } {
+        let args: Vec<str> = ["a.blood", "--accept", "fine", "-r", "text"]
+        let want = provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.sys.Signals.Test, std.tasks.Tasks.Deterministic, Tools } { told(args, ACCEPTED_FILE, OLD_LIST, false) }
+        let r = crip.assault("accept", .{ skip: ["Process.run_status(blood:TimedOut", "flipped"] }) {
+            provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.sys.Signals.Test, std.tasks.Tasks.Deterministic, Tools } { wrong(want, told(args, ACCEPTED_FILE, OLD_LIST, true), OLD_LIST) }
+        }
+        r.assert_survived()
+    }
+}
+
+test "crip: the settings count or the exit code is 2" {
+    provide { crip.Plot.Live } {
+        let args: Vec<str> = ["--list"]
+        let want = provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.sys.Signals.Test, std.tasks.Tasks.Deterministic, Tools } { told(args, CONFIG_FILE, "{\"mutate\": [\"b.blood\"]}", false) }
+        let r = crip.assault("settings", .{}) {
+            provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.sys.Signals.Test, std.tasks.Tasks.Deterministic, Tools } { wrong(want, told(args, CONFIG_FILE, "{\"mutate\": [\"b.blood\"]}", true), "{\"mutate\": [\"b.blood\"]}") }
+        }
+        r.assert_survived()
+    }
+}
+
+test "crip: settings are written or the exit code is 2" {
+    provide { crip.Plot.Live } {
+        let args: Vec<str> = ["--init"]
+        let want = provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.sys.Signals.Test, std.tasks.Tasks.Deterministic, Tools } { told(args, "", "", false) }
+        let r = crip.assault("init", .{}) {
+            provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.sys.Signals.Test, std.tasks.Tasks.Deterministic, Tools } { wrong(want, told(args, "", "", true), "") }
+        }
+        r.assert_survived()
+    }
+}

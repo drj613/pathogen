@@ -1,0 +1,65 @@
+/// Whatever stops an incremental run, the next one has to be right.
+namespace pathogen
+
+fn again() -> Config { Config { workers: 2, incremental: true } }
+
+/// After whatever happened: the next incremental run has to work, and agree with one that starts from nothing.
+fn next_run(c: Config) -> Option<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+{
+    if names_in("/w/p") != ".blood a.blood b.blood c.blood package.blood pathogen-report" { return .Some("the project changed: ${names_in("/w/p")}") }
+    let fresh = c.clone()
+    fresh.incremental = false
+    let .Ok(want) = attempt(fresh, false) else { return .Some("no run works any more") }
+    match attempt(c, false) {
+        .Err(e) => .Some("the next incremental run fails: $e")
+        .Ok(got) => if got != want { .Some("the next incremental run is wrong: ${differ(want, got)}") } else { .None }
+    }
+}
+
+test "crip: an incremental run survives failures and crashes" {
+    provide { crip.Plot.Live } {
+        let r = crip.assault("incremental", .{ skip: ["Process.run_status:TimedOut"] }) {
+            provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Signals.Test, std.tasks.Tasks.Deterministic } {
+                world()
+                std.sys.Env.Test.set("TMPDIR", "/tmp")
+                provide { Tools } {
+                    if attempt(again(), false) is .Err(e) { return .Some("the first run fails: $e") }
+                    std.sys.write_text("/w/p/a.blood", A2) ?? ()
+                    let said = provide { Foe.Fs, Foe.Process, Foe.Stdio, Foe.Signals } { attempt(again(), true) }
+                    crip.Plot.restart()
+                    crip.Plot.truce()
+                    let .Ok(want) = attempt(settings(), false) else { return .Some("no run works any more") }
+                    if said is .Ok(got) { if got != want && !crip.Plot.crashed() { return .Some("wrong report: ${differ(want, got)}") } }
+                    next_run(again())
+                }
+            }
+        }
+        r.assert_survived()
+    }
+}
+
+test "crip: an incremental run survives power cuts" {
+    // Each mutant means more writes to cut. These are enough to have results in
+    // the file. Between two calls that name the project, nothing on the disk changes that lasts.
+    let c = again()
+    c.mutate = ["a.blood:3", "c.blood:2"]
+    c.exclude_mutators = ["FunctionBody"]
+    provide { crip.Plot.Live } {
+        let r = crip.assault("power", .{ target: "/w/p", skip: ["refuse", "lie", "twist", "outage"] }) {
+            provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Signals.Test, std.tasks.Tasks.Deterministic } {
+                world()
+                std.sys.Env.Test.set("TMPDIR", "/tmp")
+                provide { Tools } {
+                    if attempt(c, false) is .Err(e) { return .Some("the first run fails: $e") }
+                    std.sys.write_text("/w/p/a.blood", A2) ?? ()
+                    let _ = provide { Foe.Fs } { attempt(c, false) }
+                    crip.power_cut()
+                    crip.Plot.truce()
+                    next_run(c)
+                }
+            }
+        }
+        r.assert_survived()
+    }
+}

@@ -1,0 +1,53 @@
+/// Whole runs, with every call going wrong in turn.
+namespace pathogen
+
+fn after_run(said: Result<str, str>) -> Option<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks }
+{
+    if text_at("/w/p/a.blood") != A || text_at("/w/p/b.blood") != B || names_in("/w/p") != "a.blood b.blood c.blood package.blood" { return .Some("the project changed: ${names_in("/w/p")}") }
+    let left = names_in("/tmp")
+    if !left.is_empty() { return .Some("copies are left in /tmp") }
+    let .Ok(want) = attempt(settings(), false) else { return .Some("can never run again") }
+    if said is .Ok(got) { if got != want { return .Some("wrong report: ${differ(want, got)}") } }
+    .None
+}
+
+test "crip: a run is right or fails, and cleans up" {
+    // If the folder for the copies can't be made or removed, there is nothing to do about it.
+    let skip: Vec<str> = ["Process.run_status:TimedOut", "Fs.create_dir_mode(/tmp:EIO", "Fs.remove_tree(/tmp:Denied"]
+    for call in ["Fs.stat(/tmp/.pathogen-:NotFound", "Fs.stat(/tmp/.pathogen-:Denied", "Fs.resolve(/tmp/.pathogen-:Denied"] { skip.push(call.clone()) }
+    provide { crip.Plot.Live } {
+        let r = crip.assault("run", .{ skip }) {
+            provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Signals.Test, std.tasks.Tasks.Deterministic } {
+                world()
+                std.sys.Env.Test.set("TMPDIR", "/tmp")
+                provide { Tools } {
+                    let said = provide { Foe.Fs, Foe.Process, Foe.Env, Foe.Stdio, Foe.Signals } { attempt(settings(), true) }
+                    crip.Plot.truce()
+                    after_run(said)
+                }
+            }
+        }
+        r.assert_survived()
+    }
+}
+
+test "crip: a run since a commit is right or fails" {
+    provide { crip.Plot.Live } {
+        let r = crip.assault("since", .{ skip: ["Process.run_status(blood:TimedOut"] }) {
+            provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Signals.Test, std.tasks.Tasks.Deterministic } {
+                world()
+                std.sys.Env.Test.set("TMPDIR", "/tmp")
+                let c = Config { workers: 2, since: "main" }
+                provide { Tools } {
+                    let said = provide { Foe.Fs, Foe.Process, Foe.Stdio } { attempt(c, true) }
+                    crip.Plot.truce()
+                    let .Ok(want) = attempt(c, false) else { return .Some("can never run again") }
+                    if said is .Ok(got) { if got != want { return .Some("wrong report: ${differ(want, got)}") } }
+                    .None
+                }
+            }
+        }
+        r.assert_survived()
+    }
+}
