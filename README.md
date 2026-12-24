@@ -221,11 +221,31 @@ blood pkg add github:drj613/pathogen@v0.2.0 --caps=Fs --caps=Process --caps=Env 
 ```
 
 ```blood
-let report = pathogen.run("/path/to/project", pathogen.Config { mutate: ["src/price.blood"] }, false)?
-for o in report.outcomes {
-    if o.verdict.status is .Survived { std.sys.Stdio.eprintln("${o.mutant.file}:${o.mutant.from.line}") }
+namespace app
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        try {
+            let report = pathogen.run("/path/to/project", pathogen.Config { mutate: ["src/price.blood"] }, false)?
+            for o in report.outcomes {
+                if o.verdict.status is .Survived { std.sys.Stdio.eprintln("${o.mutant.file}:${o.mutant.from.line}") }
+            }
+            0
+        } catch {
+            pathogen.Problem { message } => {
+                std.sys.Stdio.eprintln(message)
+                2
+            }
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("$path: $kind")
+                2
+            }
+        }
+    }
 }
 ```
+
+Pathogen runs its workers on `std.tasks.PoolTasks`, so your program has to provide that.
 
 `pathogen.plan` finds the mutants without testing them. `Report` has `text`, `json`, `html`, `tally` and `passes`.
 
