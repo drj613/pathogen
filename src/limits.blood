@@ -1,0 +1,66 @@
+/// How long each test may take with a mutant in place, going by how long it takes without.
+///
+/// Blood runs a test again when its limit changes, so every run of a test should have the same one.
+namespace pathogen
+
+/// Seconds for each test. `own` has the tests that get more than `usual`.
+@derive(Eq, Show)
+struct Limits { usual: u64, own: Map<str, u64> }
+
+/// Seconds a test may take before anything is changed.
+const LONGEST_TEST: u64 = 300
+
+/// Quicker than this, a test's own time makes no difference.
+const QUICK_MS: f64 = 100.0
+
+/// `usual` for every test, and `factor` times what it normally takes on top.
+fn limits(times: Map<str, u64>, usual: u64, factor: f64) -> Limits {
+    let own: Map<str, u64> = Map.new()
+    for name in times.keys() {
+        let more = (times.get(name) ?? 0).to_f64() * factor
+        if more >= QUICK_MS { own.insert(name.clone(), usual + (more / 1000.0).to_u64() + 1) }
+    }
+    Limits { usual, own }
+}
+
+/// Only what these tests need. Blood refuses a limit for a test it isn't asked to run.
+fn Limits.only(l: Limits, tests: Vec<str>) -> Limits {
+    let own: Map<str, u64> = Map.new()
+    for t in tests { if l.own.contains(t) { own.insert(t.clone(), l.own.get(t) ?? l.usual) } }
+    Limits { usual: l.usual, own }
+}
+
+/// The tests without changes: what they said, how long each took, and how to call Blood from now on.
+struct Measured { run: TestRun, times: Map<str, u64>, tool: Tool }
+
+/// Runs the tests without changes. `known` has times from earlier runs, for the tests Blood
+/// doesn't run again.
+fn measure(tool: Tool, here: str, known: Map<str, u64>, factor: f64) -> Measured needs { std.sys.Process } fails { Problem, std.sys.IoError } {
+    let usual = tool.limits.usual
+    let first = tool.clone()
+    if !known.is_empty() { first.limits = limits(known, usual, factor).only([c.name.clone() for c in tool.list(here)?.choices]) }
+    let run = first.test(here, false)?
+    let times: Map<str, u64> = Map.new()
+    for c in run.choices { if known.contains(c.name) { times.insert(c.name.clone(), known.get(c.name) ?? 0) } }
+    for s in run.slowest { times.insert(s.name.clone(), s.elapsed_ms) }
+    // Some may just need longer than others.
+    let late = [c.name.clone() for c in run.choices if c.stop() == "Timeout"]
+    if !late.is_empty() {
+        let patient = Tool { blood: tool.blood.clone(), tests: late, limits: Limits { usual: std.num.max(usual, LONGEST_TEST), own: Map.new() }, thorough: tool.thorough }
+        let again = patient.test(here, false)?
+        let _ = Baseline.of(again)?
+        for s in again.slowest { times.insert(s.name.clone(), s.elapsed_ms) }
+    }
+    let then = tool.clone()
+    then.limits = limits(times, usual, factor)
+    if then.limits == first.limits { return Measured { run, times, tool: then } }
+    // Once more, so that each copy has the results of the tests that a mutant doesn't reach.
+    Measured { run: then.test(here, false)?, times, tool: then }
+}
+
+/// Where the times are, next to Blood's own store so that they always belong together.
+const TIMES_FILE: str = ".blood/pathogen-times.json"
+
+fn read_times(copy: str) -> Map<str, u64> needs { std.sys.Fs } {
+    try { std.json.decode<Map<str, u64>>(std.sys.Fs.read_text("$copy/$TIMES_FILE")?)? } catch { _ => Map.new() }
+}

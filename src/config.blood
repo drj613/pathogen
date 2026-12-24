@@ -19,12 +19,23 @@ pub struct Config {
     pub mutators: Vec<str> = []
     /// Mutators to leave out.
     pub exclude_mutators: Vec<str> = []
+    /// How much to change when `mutators` is empty: `basic`, `standard` or `complete`.
+    pub level: str = "complete"
+    /// Calls to leave alone, with everything in their parentheses: `eprintln`, `log.*`.
+    pub ignore_calls: Vec<str> = []
+    /// Files, folders and patterns to leave out of the copies the tests run in.
+    pub ignore_patterns: Vec<str> = []
     /// The tests to run, as given to `blood test`. None means all of them.
     pub tests: Vec<str> = []
+    /// Having no tests at all is fine, and nothing is done.
+    pub allow_empty: bool = false
     /// How many mutants to test at once. 0 picks a number that fits the machine.
     pub workers: u64 = 0
-    /// Seconds one test may take.
-    pub timeout: u64 = 10
+    /// How much longer than normal a test may take with a mutant in place. A test's limit is
+    /// this times how long it takes without changes, plus `timeout`.
+    pub timeout_factor: f64 = 1.5
+    /// Seconds every test gets on top of that.
+    pub timeout: u64 = 5
     pub thresholds: Thresholds = Thresholds {}
     /// Go on after a test fails, to find every test that notices a mutant.
     pub disable_bail: bool = false
@@ -32,6 +43,7 @@ pub struct Config {
     pub dry_run: bool = false
     /// `text`, `json`, `html` and `markdown`.
     pub reporters: Vec<str> = ["text"]
+    pub text_reporter: TextReporter = TextReporter {}
     /// Where the reports that are files go.
     pub output: str = "pathogen-report"
     /// Keep the results, and next time only test what may have changed.
@@ -51,6 +63,20 @@ pub struct Thresholds {
     pub high: u64 = 80
     pub low: u64 = 60
     @std.Json(rename: "break") pub fail_below: u64 = 0
+}
+
+/// What the `text` reporter shows.
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(deny_unknown_fields: true, rename_all: "camelCase")
+pub struct TextReporter {
+    /// The changes no test noticed.
+    pub mutants: bool = true
+    /// The scores for each file.
+    pub table: bool = true
+    /// Leave files with a score of 100 out of the table.
+    pub skip_full: bool = false
+    /// How many tests to name for each change.
+    pub max_tests: u64 = 3
 }
 
 /// Something the person running Pathogen has to fix.
@@ -80,9 +106,16 @@ pub fn Config.validate(c: Config) fails { Problem } {
     for r in c.reporters {
         if !one_of(r, ["text", "json", "html", "markdown"]) { fail Problem { message: "there is no reporter called `$r`: use text, json, html or markdown" } }
     }
+    let _ = level_named(c.level)?
     if c.timeout == 0 { fail Problem { message: "`timeout` has to be at least 1 second" } }
+    if !(c.timeout_factor >= 1.0 && c.timeout_factor <= 1000.0) { fail Problem { message: "`timeoutFactor` has to be from 1 to 1000" } }
     let t = c.thresholds
     if t.high > 100 || t.low > t.high || t.fail_below > 100 { fail Problem { message: "thresholds are percentages, and `low` can't be above `high`" } }
+}
+
+fn level_named(name: str) -> Level fails { Problem } {
+    for l in [Level.Basic, .Standard, .Complete] { if std.text.eq_ignore_ascii_case(name, l.name()) { return l } }
+    fail Problem { message: "there is no level called `$name`: use basic, standard or complete" }
 }
 
 fn known(name: str) -> Mutator fails { Problem } {
@@ -96,7 +129,7 @@ fn known(name: str) -> Mutator fails { Problem } {
 /// Whether the settings leave this mutator in.
 pub fn Config.uses(c: Config, m: Mutator) -> bool {
     for name in c.exclude_mutators { if std.text.eq_ignore_ascii_case(name, m.name()) { return false } }
-    if c.mutators.is_empty() { return true }
+    if c.mutators.is_empty() { return m.level() <= (level_named(c.level) ?? .Complete) }
     for name in c.mutators { if std.text.eq_ignore_ascii_case(name, m.name()) { return true } }
     false
 }

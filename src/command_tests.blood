@@ -88,12 +88,14 @@ test "init writes the defaults once" {
 test "options for what to test and how" {
     let spec = cli.root("pathogen", "")
     cli.Command.spec<Cli>(mut spec, cli.ROOT_CMD)
-    let c = cli.Command.decode<Cli>(cli.matches(move spec, ["-i", "--since", "main", "--disable-bail", "--force", "--incremental-file", "x.json", "--dry-run"])?, cli.ROOT_CMD)?
-    let got = c.over(Config {})
+    let c = cli.Command.decode<Cli>(cli.matches(move spec, ["-i", "--since", "main", "--disable-bail", "--force", "--incremental-file", "x.json", "--dry-run", "--level", "basic", "--ignore-call", "log.*", "--ignore-pattern", "big", "--allow-empty", "--timeout-factor", "2.5"])?, cli.ROOT_CMD)?
+    let got = c.over(Config { ignore_calls: ["a"], ignore_patterns: ["b"] })
+    assert got.level == "basic" && got.ignore_calls == ["a", "log.*"] && got.ignore_patterns == ["b", "big"] && got.allow_empty && got.timeout_factor == 2.5
     assert got.incremental && got.since == "main" && got.disable_bail && got.force && got.incremental_file == "x.json" && got.dry_run
     let other = cli.root("pathogen", "")
     cli.Command.spec<Cli>(mut other, cli.ROOT_CMD)
     let none = cli.Command.decode<Cli>(cli.matches(move other, [])?, cli.ROOT_CMD)?
-    let kept = none.over(Config { since: "v1", disable_bail: true, incremental: true })
+    let kept = none.over(Config { since: "v1", disable_bail: true, incremental: true, level: "standard", allow_empty: true })
+    assert kept.level == "standard" && kept.allow_empty
     assert kept.since == "v1" && kept.disable_bail && kept.incremental && !kept.force && !kept.dry_run
 }

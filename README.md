@@ -64,7 +64,7 @@ So no test buys for exactly 10,000 cents. Adding `assert discounted(10_000) == 9
 | Survived | Tests run this code, but all passed | counts against you |
 | No coverage | No test reaches this code | counts against you |
 | Error | The change doesn't compile, or the test runner gave no clear answer | not counted |
-| Ignored | Left out by a comment | not counted |
+| Ignored | Left out by a comment or by `ignoreCalls` | not counted |
 
 The score is the share of counted mutants that were killed or timed out. You don't need 100: some mutants behave just like the original, and no test can tell them apart.
 
@@ -108,6 +108,16 @@ The whole project can take a while. For a pull request, test only the lines it c
 
 If no code changed, that passes without running anything. `--since` looks at changed code, not at changed tests. `-i` handles both.
 
+The JSON report is in the format of the [Stryker dashboard](https://stryker-mutator.io/docs/General/dashboard/), which keeps reports of GitHub projects and makes a badge for your README. You need an API key from there, and the report contains your source code:
+
+```yaml
+- run: pathogen -r text -r json
+- run: |
+    curl --fail -X PUT "https://dashboard.stryker-mutator.io/api/reports/github.com/${{ github.repository }}/${{ github.ref_name }}" \
+      -H "Content-Type: application/json" -H "X-Api-Key: ${{ secrets.STRYKER_DASHBOARD_API_KEY }}" \
+      -d @pathogen-report/mutation.json
+```
+
 ## Mutators
 
 | Name | Changes |
@@ -129,6 +139,12 @@ If no code changed, that passes without running anything. `--since` looks at cha
 | `StringLiteral` | `"text"` → `""`, `""` → some text |
 | `UnaryOperator` | `-x` → `x`, `~x` → `x` |
 
+`--level` picks how many of these to use:
+
+- `basic`: `ArithmeticOperator`, `BitwiseOperator`, `BlockStatement`, `FallbackOperator`, `FunctionBody` and `LogicalOperator`. About half the mutants, for a quick look.
+- `standard`: everything but `ArrayLiteral`, `MethodCall` and `StringLiteral`.
+- `complete`: everything. This is the default.
+
 Tests, `requires` and `ensures` are never changed: they're what catches the mutants.
 
 ## Leave code alone
@@ -144,6 +160,14 @@ fn describe(..) { .. }
 
 Without `next-line`, a comment holds until `restore` or the end of the file. The mutator names and the reason may be left out. The comment needs a line of its own above the code.
 
+Some calls aren't worth a test anywhere, such as logging. `ignoreCalls` leaves them alone, with everything in their parentheses:
+
+```sh
+pathogen --ignore-call eprintln --ignore-call 'log.*'
+```
+
+`eprintln` means every function with that name, `log.info` only that one, and `*` stands for anything.
+
 ## Settings
 
 Everything in `pathogen.json` is optional. `pathogen --init` writes one with the defaults. These are the defaults:
@@ -155,13 +179,19 @@ Everything in `pathogen.json` is optional. `pathogen --init` writes one with the
     "since": "",
     "mutators": [],
     "excludeMutators": [],
+    "level": "complete",
+    "ignoreCalls": [],
+    "ignorePatterns": [],
     "tests": [],
+    "allowEmpty": false,
     "workers": 0,
-    "timeout": 10,
+    "timeoutFactor": 1.5,
+    "timeout": 5,
     "thresholds": { "high": 80, "low": 60, "break": 0 },
     "disableBail": false,
     "dryRun": false,
     "reporters": ["text"],
+    "textReporter": { "mutants": true, "table": true, "skipFull": false, "maxTests": 3 },
     "output": "pathogen-report",
     "incremental": false,
     "incrementalFile": "",
@@ -172,15 +202,19 @@ Everything in `pathogen.json` is optional. `pathogen --init` writes one with the
 
 - `mutate` and `exclude` take files, folders and patterns: `*` and `?` within a name, `**` for any folders, `{a,b}` for either. In `mutate`, a `!` in front leaves something out. Empty means everything in the current folder.
 - `since` is a Git commit, branch or tag. Lines count as changed if they differ from where your branch left it, committed or not.
+- `level` only counts if `mutators` is empty.
+- `ignorePatterns` are files, folders and patterns the tests don't need, such as large data. They stay out of the copies, which saves time and disk space.
 - `tests` takes what `blood test` takes. Empty means every test.
+- `allowEmpty` makes a project without tests pass.
 - `workers` is how many mutants to test at once. 0 means one for each core, up to 8.
-- `timeout` is in seconds, for one test.
+- A test may take `timeoutFactor` times as long as it does without changes, plus `timeout` seconds. Raise `timeout` if tests run out of time on a busy machine.
 - `high` and `low` only choose colours. `break` is the score below which the run fails.
 - `disableBail` goes on after a test fails, so the report lists every test that notices a mutant. It's slower.
 - `reporters` can be `text`, `json`, `html` and `markdown`. The JSON is Stryker's [report format](https://github.com/stryker-mutator/mutation-testing-elements), so tools made for that can read it.
+- `textReporter` is for `text`: whether to show the `mutants` your tests missed and the `table`, whether `skipFull` leaves files with a score of 100 out of the table, and how many tests to name for each mutant.
 - `incrementalFile` is where `incremental` keeps its results. Empty means `incremental.json` in `output`.
 
-`pathogen --help` lists the same settings as options. An option replaces the setting, except that `--exclude` and `--exclude-mutator` add to it.
+`pathogen --help` lists the same settings as options. An option replaces the setting, except that `--exclude`, `--exclude-mutator`, `--ignore-call` and `--ignore-pattern` add to it. `textReporter`, `high` and `low` have no option.
 
 ## Use it from Blood
 
@@ -199,8 +233,8 @@ for o in report.outcomes {
 
 ## How it works
 
-1. Pathogen copies your project to a temporary folder, one copy for each worker. Your own files are only read; Pathogen writes only its reports and, with `-i`, `.blood/pathogen`.
-2. It runs all tests once without changes. They have to pass.
+1. Pathogen copies your project to a temporary folder, one copy for each worker. Set `TMPDIR` to choose where. Your own files are only read; Pathogen writes only its reports and, with `-i`, `.blood/pathogen`.
+2. It runs all tests once without changes. They have to pass. How long each one takes sets its time limit for the mutants.
 3. For each mutant it changes one file in a copy, runs `blood test`, and puts the file back. Blood only compiles and runs again what the change affects.
 4. `blood test --json` gives each test a hash of all the code it can reach. If a mutant changes no test's hash, no test covers it. A failure in a test whose hash didn't change isn't held against the mutant. All mutants in one function are reached by the same tests, so after the first one, only those tests run for the rest.
 

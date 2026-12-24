@@ -33,6 +33,7 @@ pub fn plan(start: str, config: Config) -> Plan needs { std.sys.Fs, std.sys.Proc
     if wanted.is_empty() { wanted.push(Target { path: project.start.clone(), first: 1, last: std.u64.MAX }) }
     let left_out = [join_path(project.start, std.path.normalize(e)) for e in config.exclude]
     for t in config.mutate { if t.starts_with("!") { left_out.push(join_path(project.start, std.path.normalize(t[1..t.len()].clone()))) } }
+    for e in config.ignore_patterns { left_out.push(join_path(project.start, std.path.normalize(e))) }
     let changed = if config.since.is_empty() { Map<str, Vec<Lines>>.new() } else { changed_since(project.root, config.since)? }
     let files: Vec<Source> = []
     let mutants: Vec<Mutant> = []
@@ -54,11 +55,13 @@ pub fn plan(start: str, config: Config) -> Plan needs { std.sys.Fs, std.sys.Proc
             std.Malformed { .. } => fail Problem { message: "$path isn't UTF-8 text" }
             _ => ?
         }
+        let quiet = files[files.len() - 1].quiet_calls(config.ignore_calls)
         for m in found {
             if !config.uses(m.edit.mutator) || !here.any({ t => m.from.line >= t.first && m.from.line <= t.last }) { continue }
             if !config.since.is_empty() && !m.is_on(changed.get(path) ?? []) { continue }
             let kept = m.clone()
             kept.id = mutants.len()
+            if kept.ignored is .None { if quiet_call(files[files.len() - 1], quiet, m.edit) is .Some(name) { kept.ignored = .Some("in a call to $name") } }
             mutants.push(kept)
         }
     }
@@ -78,13 +81,13 @@ pub fn plan(start: str, config: Config) -> Plan needs { std.sys.Fs, std.sys.Proc
 const KEPT_STORE: str = ".blood/pathogen"
 
 /// Runs the tests with the store of the last incremental run, if there is one that works.
-fn test_warm(tool: Tool, copy: str, here: str, cache: str) -> TestRun needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
-    if !std.sys.Fs.exists(cache)? { return tool.test(here, false)? }
-    copy_tree(cache, "$copy/.blood", "", true)?
-    try { tool.test(here, false)? } catch {
+fn test_warm(tool: Tool, copy: str, here: str, cache: str, factor: f64) -> Measured needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    if !std.sys.Fs.exists(cache)? { return measure(tool, here, Map.new(), factor)? }
+    copy_tree(cache, "$copy/.blood", [], true)?
+    try { measure(tool, here, read_times(copy), factor)? } catch {
         Problem { .. } => {
             std.sys.Fs.remove_tree("$copy/.blood")?
-            tool.test(here, false)?
+            measure(tool, here, Map.new(), factor)?
         }
         _ => ?
     }
@@ -94,7 +97,7 @@ fn keep_store(copy: str, cache: str) needs { std.sys.Fs } fails { std.sys.IoErro
     let new = "$cache.new"
     if !std.sys.Fs.exists("$copy/.blood")? { return }
     if std.sys.Fs.exists(new)? { std.sys.Fs.remove_tree(new)? }
-    copy_tree("$copy/.blood", new, "", true)?
+    copy_tree("$copy/.blood", new, [], true)?
     if std.sys.Fs.exists(cache)? { std.sys.Fs.remove_tree(cache)? }
     std.sys.Fs.rename(new, cache)?
 }
@@ -113,7 +116,7 @@ fn Store.open(p: Plan, config: Config, compiler: str, baseline: Baseline) -> Sto
     let code = ""
     for s in sources { code.push("$s\n${std.sys.Fs.read_text("${p.project.root}/$s") ?? ""}\n") }
     for m in ["package.blood", "workspace.blood", join_path(p.project.start, "package.blood")] { code.push(std.sys.Fs.read_text("${p.project.root}/$m") ?? "") }
-    let run = PastRun { code: short_hash(code), timeout: config.timeout, thorough: config.disable_bail, tests: [PastTest { name: n.clone(), cone: baseline.cones.get(n) ?? "" } for n in baseline.names] }
+    let run = PastRun { code: short_hash(code), timeout: config.timeout, factor: percents(config.timeout_factor), thorough: config.disable_bail, tests: [PastTest { name: n.clone(), cone: baseline.cones.get(n) ?? "" } for n in baseline.names] }
     // Settings may leave out some of a file's mutants. Those have keys as well.
     let present: Map<str, Set<str>> = Map.new()
     let by_place: Map<str, str> = Map.new()
@@ -196,24 +199,36 @@ pub fn run(start: str, config: Config, progress: bool) -> Report
     let began = std.sys.Clock.now()
     let p = plan(start, config)?
     if p.mutants.is_empty() && !config.since.is_empty() {
+        if progress { std.sys.Stdio.eprintln("Nothing to mutate changed since ${config.since}") }
         return Report { files: p.files.clone(), outcomes: [], tests: [], thresholds: config.thresholds, elapsed_ms: 0, kept: 0, untested: 0 }
     }
-    let tool = Tool { blood: config.blood.clone(), tests: config.tests.clone(), timeout: config.timeout, thorough: config.disable_bail }
+    let plain = Tool { blood: config.blood.clone(), tests: config.tests.clone(), limits: Limits { usual: config.timeout, own: Map.new() }, thorough: config.disable_bail }
     // From here on, Ctrl-C has to leave time to remove the copies. Threads started later inherit this.
     let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer { std.sys.Signals.close(move signals) ?? () }
     let temp = std.r#test.TempDir.with_prefix("pathogen-")?
     defer std.r#test.TempDir.close_quiet(move temp)
-    let skip = join_path(p.project.start, std.path.normalize(config.output))
+    let skip = [join_path(p.project.start, std.path.normalize(e)) for e in config.ignore_patterns]
+    let output = std.path.normalize(config.output)
+    if output != "." { skip.push(join_path(p.project.start, output)) }
     let first = temp.join("0")?
     copy_tree(p.project.root, first, skip, false)?
     let here = join_path(first, p.project.start)
     if progress { std.sys.Stdio.eprintln("Running the tests without changes") }
     let cache = join_path(p.project.root, KEPT_STORE)
-    let unchanged = if config.incremental { test_warm(tool, first, here, cache)? } else { tool.test(here, false)? }
+    let measured = if config.incremental { test_warm(plain, first, here, cache, config.timeout_factor)? } else { measure(plain, here, Map.new(), config.timeout_factor)? }
+    let (unchanged, tool) = (measured.run, measured.tool)
+    if config.allow_empty && unchanged.is_empty() {
+        if progress { std.sys.Stdio.eprintln("There are no tests to run") }
+        return Report { files: p.files.clone(), outcomes: [], tests: [], thresholds: config.thresholds, elapsed_ms: 0, kept: 0, untested: 0 }
+    }
     let baseline = Baseline.of(unchanged)?
     if tool.mistakes(here, p.paths(first))? is .Some(why) { fail Problem { message: "`${config.blood} check` finds mistakes in the code as it is:\n$why" } }
-    if config.incremental { keep_store(first, cache)? }
+    if config.incremental {
+        std.sys.Fs.make_dir_all("$first/.blood")?
+        std.sys.write_text("$first/$TIMES_FILE", std.json.encode(measured.times))?
+        keep_store(first, cache)?
+    }
     let store = if config.incremental { Option<Store>.Some(Store.open(p, config, unchanged.compiler_hash, baseline)?) } else { Option<Store>.None }
     let steps: Map<u64, Step> = if store is .Some(s) && !config.force { s.past.steps(p.mutants, s.keys, s.run, baseline) } else { Map.new() }
     let verdicts: Map<u64, Verdict> = Map.new()
@@ -232,7 +247,7 @@ pub fn run(start: str, config: Config, progress: bool) -> Report
     let wanted = if config.workers > 0 { config.workers } else { default_workers(std.tasks.Tasks.width()) }
     let workers = std.num.clamp(std.num.min(wanted, todo.len()), 1, 64)
     // The copies share what the first run compiled.
-    for i in 1..workers { copy_tree(first, temp.join("$i")?, "", true)? }
+    for i in 1..workers { copy_tree(first, temp.join("$i")?, [], true)? }
     if progress { std.sys.Stdio.eprintln("${counted(baseline.names.len(), "test")} passed. ${if kept > 0 { "${counted(kept, "result")} from earlier runs still ${if kept == 1 { "holds" } else { "hold" }}. " } else { "" }}${if todo.is_empty() { "Nothing left to test" } else { "Testing ${counted(todo.len(), "mutant")}, $workers at a time" }}") }
 
     let queue = std.sync.Mutex.new(Queue { next: 0, done: 0, missed: 0, problem: "", finished: false, reach: Map.new() })
@@ -352,7 +367,9 @@ fn test_one(p: Plan, tool: Tool, baseline: Baseline, copy: str, m: Mutant, what:
 fn try_tests(all: Tool, baseline: Baseline, here: str, files: Vec<str>, what: Step, reach: Option<Vec<str>>) -> Verdict needs { std.sys.Process } fails { Problem, std.sys.IoError } {
     let known = reach.clone() ?? []
     let tests = if what is .Ask { tests, .. } { tests.clone() } else if known.is_empty() { all.tests.clone() } else { known.clone() }
-    let tool = Tool { blood: all.blood.clone(), tests, timeout: all.timeout, thorough: all.thorough }
+    // Without a choice of its own, a run has every test of the first one.
+    let chosen = what is .Ask { .. } || !known.is_empty()
+    let tool = Tool { blood: all.blood.clone(), limits: if chosen { all.limits.only(tests) } else { all.limits.clone() }, tests, thorough: all.thorough }
     let v = try {
         // Nothing reached this function so far. If that's true for this mutant too, there's nothing to run.
         let quick = if what is .Test && reach is .Some(_) && known.is_empty() { judge(baseline, tool.list(here)?) } else { Option<Verdict>.None }

@@ -1,0 +1,60 @@
+namespace pathogen
+
+/// What stays when calls like these are left alone, as `mutator original`, for a function's body.
+fn loud(text: str, patterns: Vec<str>) -> Vec<str> fails { LexError } {
+    let s = Source.parse("t.blood", "fn f(a: u64) {\n$text\n}\n")?
+    let calls = s.quiet_calls(patterns)
+    ["${e.mutator.name()} ${s.text[e.lo..e.hi].trim()}" for e in s.edits() if quiet_call(s, calls, e) is .None]
+}
+
+test "patterns name calls by their end" {
+    assert names_call("info", "log.info") && names_call("info", "info") && !names_call("info", "log.information")
+    assert names_call("log.info", "log.info") && names_call("log.info", "app.log.info") && !names_call("log.info", "info")
+    assert !names_call("log.info", "blog.info") && !names_call("log", "log.info")
+    assert names_call("log.*", "log.info") && names_call("log.*", "app.log.info") && !names_call("log.*", "blog.info")
+    assert names_call("eprint*", "std.sys.Stdio.eprintln") && !names_call("print*", "std.sys.Stdio.eprintln")
+}
+
+test "nothing inside such a call changes, nor does the call go away" {
+    let code = "log.info(\"a\", x + 1)\nadd(\"b\")\ng(1 - log.info(true))"
+    assert loud(code, [])?.len() == 9
+    let got = loud(code, ["log.*"])?
+    assert got == ["FunctionBody $code", "CallStatement add(\"b\")", "StringLiteral \"b\"", "CallStatement g(1 - log.info(true))", "ArithmeticOperator -"]
+}
+
+test "a body of nothing but such calls stays" {
+    assert loud("log.info(1)\nlog.warn(\"x\")?", ["log.*"])?.is_empty()
+    assert loud("log.info(1)\nadd(2)", ["log.*"])? == ["FunctionBody log.info(1)\nadd(2)", "CallStatement add(2)"]
+    assert loud("log.info(1)\nlet x = 2", ["log.*"])? == ["FunctionBody log.info(1)\nlet x = 2"]
+    assert loud("for x in xs { log.info(x) }\nb()", ["info"])? == ["FunctionBody for x in xs { log.info(x) }\nb()", "CallStatement b()"]
+}
+
+test "one other statement is enough, wherever it is" {
+    assert loud("add(2)\nlog.info(1)", ["log.*"])? == ["FunctionBody add(2)\nlog.info(1)", "CallStatement add(2)"]
+    assert loud("log.info(1)\nadd(2)", ["log.*", "add"])?.is_empty() && loud("add(2)", ["nope", "add"])?.is_empty()
+}
+
+test "a value such a call gives still counts" {
+    let s = Source.parse("t.blood", "fn f() -> bool { log.on(1) }\n")?
+    let calls = s.quiet_calls(["log.*"])
+    assert calls.len() == 1 && s.edits().len() == 2 && s.edits().all({ e => quiet_call(s, calls, e) is .None })
+}
+
+test "the name of such a call doesn't change either" {
+    assert loud("let x = a.min(b)", [])?.len() == 2 && loud("let x = a.min(b)", ["min"])? == ["FunctionBody let x = a.min(b)"]
+}
+
+test "calls with types, on results and in constants" {
+    assert loud("let x = read<Map<str, Vec<u64>>>(\"a\")", ["read"])? == ["FunctionBody let x = read<Map<str, Vec<u64>>>(\"a\")"]
+    assert loud("let x = read<Vec<u64>>(\"a\")", ["read"])? == ["FunctionBody let x = read<Vec<u64>>(\"a\")"]
+    assert loud("let x = open(\"a\").read(\"b\")", ["read"])? == ["FunctionBody let x = open(\"a\").read(\"b\")", "StringLiteral \"a\""]
+    assert loud("open(\"a\").read(\"b\")\nc()", ["read"])? == ["FunctionBody open(\"a\").read(\"b\")\nc()", "StringLiteral \"a\"", "CallStatement c()"]
+    let s = Source.parse("t.blood", "const A: str = shout(\"a\")\n")?
+    assert s.quiet_calls(["shout"]) == [QuietCall { name: "shout", lo: 15, hi: 25 }]
+}
+
+test "brackets that aren't calls" {
+    assert loud("if (a > 1) { b((a + 1)) }", ["if", "a", ">"])?.len() == loud("if (a > 1) { b((a + 1)) }", [])?.len()
+    assert loud("let y = a > (1 + 2)", ["*"])?.contains("ArithmeticOperator +")
+    assert loud("let y = a < b && c > (1 + 2)", ["a"])?.contains("ArithmeticOperator +")
+}

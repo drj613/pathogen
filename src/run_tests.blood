@@ -225,11 +225,11 @@ test "blood gets the tests, the time limit and when to stop" {
         c.timeout = 7
         put(root, "blood.sh.log", "")?
         let _ = run(root, c, false)?
-        assert std.sys.Fs.read_text("$root/blood.sh.log")? == "test --json --timeout 7 one two\ncheck --json a.blood \ntest --json --timeout 7 --fail-fast one two\n"
+        assert std.sys.Fs.read_text("$root/blood.sh.log")? == "test --json --timeout 7 --slowest 1000000 one two\ncheck --json a.blood \ntest --json --timeout 7 --fail-fast one two\n"
         c.disable_bail = true
         put(root, "blood.sh.log", "")?
         let _ = run(root, c, false)?
-        assert std.sys.Fs.read_text("$root/blood.sh.log")?.ends_with("\ntest --json --timeout 7 one two\n")
+        assert std.sys.Fs.read_text("$root/blood.sh.log")?.ends_with("\ntest --json --timeout 7 --slowest 1000000 one two\n")
     }
 }
 
@@ -273,9 +273,9 @@ test "one mutant tells which tests the others in its function need" {
         let r = run(root, c, false)?
         assert [o.verdict.covered_by.clone() for o in r.outcomes] == [["one"], ["one"], ["two"], ["two"], [], []]
         assert verdicts(r) == ["Killed", "Survived", "Survived", "Survived", "NoCoverage", "NoCoverage"]
-        let all = "test --json --timeout 10"
+        let all = "test --json --timeout 5"
         assert std.sys.Fs.read_text("$root/blood.sh.log")?.split("\n") == [
-            all.clone(), "check --json a.blood "
+            "$all --slowest 1000000", "check --json a.blood "
             "$all --fail-fast", "test --json --list", "$all --fail-fast one"
             "$all --fail-fast", "$all --fail-fast two"
             "$all --fail-fast", "check --json a.blood ", "test --json --list", "check --json a.blood ", ""
@@ -292,7 +292,7 @@ test "a command blood refuses isn't a project without tests" {
         let cmd = std.sys.command("chmod")
         for a in ["+x", "$root/blood.sh"] { std.sys.arg(mut cmd, a) }
         let _ = std.sys.Process.run_status(cmd)?
-        let tool = Tool { blood: "$root/blood.sh", tests: [], timeout: 10, thorough: false }
+        let tool = Tool { blood: "$root/blood.sh", tests: [], limits: Limits { usual: 5, own: Map.new() }, thorough: false }
         let said = try {
             let _ = tool.list(root)?
             ""
@@ -337,5 +337,69 @@ test "a constant that no test reaches is checked with every file, a function wit
         let checks = [l.clone() for l in std.sys.Fs.read_text("$root/blood.sh.log")?.split("\n") if l.starts_with("check")]
         assert checks[0] == "check --json a.blood b.blood" && checks.contains("check --json a.blood ") && checks.contains("check --json b.blood ")
         assert checks[1..].any({ l => l == "check --json a.blood b.blood" })
+    }
+}
+
+test "calls the settings name are left alone" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c = project(root, "namespace a\nfn go() {\n    log.info(\"a\")\n    add(1)\n}\n")?
+        c.mutate = ["a.blood"]
+        assert plan(root, c)?.mutants.all({ m => m.ignored is .None })
+        c.ignore_calls = ["log.*"]
+        assert [m.ignored.clone() ?? "-" for m in plan(root, c)?.mutants] == ["-", "in a call to log.info", "in a call to log.info", "-"]
+    }
+}
+
+test "files the tests don't need stay out of the copies" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c = project(root, CODE)?
+        c.mutate = ["a.blood"]
+        // With this file in its copy, the fake can't work.
+        put(root, "big/broken", "x")?
+        std.sys.write_text("$root/blood.sh", FAKE.replace("said=", "[ -e big/broken ] && exit 3\nsaid="))?
+        c.ignore_patterns = ["big/*"]
+        assert run(root, c, false)?.outcomes.len() == 4
+        // Code that isn't copied can't be mutated either.
+        c.mutate = []
+        c.ignore_patterns = ["big", "b.blood"]
+        assert [f.path.clone() for f in plan(root, c)?.files] == ["a.blood"]
+        c.ignore_patterns = []
+        let failed = try {
+            let _ = run(root, c, false)?
+            false
+        } catch {
+            Problem { .. } => true
+            _ => ?
+        }
+        assert failed
+    }
+}
+
+test "reports in the current folder don't keep it from being copied" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let c = project(root, CODE)?
+        c.output = "."
+        assert run(root, c, false)?.outcomes.len() == 6
+    }
+}
+
+test "having no tests can be fine" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let _ = project(root, CODE)?
+        std.sys.write_text("$root/blood.sh", "#!/bin/sh\necho '{\"choices\":[],\"refusals\":[{\"why\":\"no matching tests\"}]}'\n")?
+        assert command_in(root, ["-q", "--blood", "$root/blood.sh"]) == 2
+        assert command_in(root, ["-q", "--blood", "$root/blood.sh", "--allow-empty"]) == 0
     }
 }

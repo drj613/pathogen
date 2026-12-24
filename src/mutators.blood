@@ -48,6 +48,28 @@ pub fn Mutator.name(m: Mutator) -> str {
     shown["Mutator.".len()..shown.len()].clone()
 }
 
+/// How much to change. Each level has all of the ones before.
+@derive(Copy, Eq, Ord, Show)
+pub enum Level {
+    /// The fewest mutants that still say whether code is tested at all.
+    Basic
+    /// What's likely to be a real mistake.
+    Standard
+    /// Everything, also texts, lists and method names, which tests often leave alone on purpose.
+    Complete
+}
+
+fn Level.name(l: Level) -> str { match l { .Basic => "basic", .Standard => "standard", .Complete => "complete" } }
+
+/// The first level that has this mutator.
+pub fn Mutator.level(m: Mutator) -> Level {
+    match m {
+        .ArithmeticOperator | .BitwiseOperator | .BlockStatement | .FallbackOperator | .FunctionBody | .LogicalOperator => .Basic
+        .MethodCall | .StringLiteral | .ArrayLiteral => .Complete
+        _ => .Standard
+    }
+}
+
 /// The mutator with this name, upper or lower case.
 pub fn Mutator.named(name: str) -> Option<Mutator> {
     for m in MUTATORS { if std.text.eq_ignore_ascii_case(m.name(), name) { return .Some(m) } }

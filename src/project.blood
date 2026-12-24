@@ -139,15 +139,15 @@ fn target(text: str, start: str) -> Target fails { Problem } {
     Target { path, first, last }
 }
 
-/// Copies the project into `to`, without its history and caches.
-fn copy_tree(from: str, to: str, skip: str, keep_store: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Copies the project into `to`, without its history and caches and what `skip` names.
+fn copy_tree(from: str, to: str, skip: [str], keep_store: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
     let open: Vec<str> = [""]
     std.sys.Fs.make_dir_all(to)?
     while !open.is_empty() {
         let dir = open.pop() ?? ""
         for e in std.sys.Fs.list(join_path(from, dir))? {
             let path = join_path(dir, e.name)
-            if path == skip || (one_of(e.name, SKIPPED) && !(keep_store && e.name == ".blood")) { continue }
+            if skip.any({ s => covers(s, path) }) || (one_of(e.name, SKIPPED) && !(keep_store && e.name == ".blood")) { continue }
             let source = "$from/$path"
             let copy = "$to/$path"
             match e.kind {

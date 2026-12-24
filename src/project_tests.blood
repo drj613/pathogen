@@ -49,11 +49,11 @@ test "a copy has the code and links but not the history or the skipped folder" {
         let root = t.path()
         for f in ["in/a/b.blood", "in/.git/x", "in/.blood/y", "in/out/z"] { put(root, f, f)? }
         std.sys.Fs.symlink("a/b.blood", "$root/in/link")?
-        copy_tree("$root/in", "$root/to", "out", false)?
+        copy_tree("$root/in", "$root/to", ["out"], false)?
         assert std.sys.Fs.read_text("$root/to/a/b.blood")? == "in/a/b.blood"
         assert std.sys.Fs.read_link("$root/to/link")? == "a/b.blood"
         assert !exists("$root/to/.git") && !exists("$root/to/.blood") && !exists("$root/to/out")
-        copy_tree("$root/in", "$root/warm", "out", true)?
+        copy_tree("$root/in", "$root/warm", ["out"], true)?
         assert exists("$root/warm/.blood/y") && !exists("$root/warm/.git")
     }
 }

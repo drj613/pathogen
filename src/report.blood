@@ -149,7 +149,20 @@ fn row(name: str, width: u64, t: Tally, limits: Thresholds, colour: bool) -> str
 }
 
 /// What people read: each mutant the tests missed, then a table.
-pub fn Report.text(r: Report, colour: bool) -> str {
+pub fn Report.text(r: Report, colour: bool) -> str { r.text_with(colour, TextReporter {}) }
+
+/// The same, with a say in what's shown.
+pub fn Report.text_with(r: Report, colour: bool, show: TextReporter) -> str {
+    let out = if show.mutants { r.missed(colour, show.max_tests) } else { "" }
+    if show.table { out.push(r.table(colour, show.skip_full)) }
+    let bare = [f.path.clone() for f in r.files if r.tally(f.path).is_bare()]
+    if !bare.is_empty() { out.push("\nNo test reaches any mutant in ${std.text.join(bare, ", ")}\n") }
+    out.push("\n${counted(r.tally("").valid(), "mutant")} scored in ${r.elapsed_ms / 1000}.${r.elapsed_ms / 100 % 10} s${if r.kept > 0 { ", ${r.kept} of them from earlier runs" } else { "" }}\n")
+    out
+}
+
+/// The changes no test noticed.
+fn Report.missed(r: Report, colour: bool, most: u64) -> str {
     let out = ""
     for f in r.files {
         for o in r.outcomes {
@@ -158,14 +171,19 @@ pub fn Report.text(r: Report, colour: bool) -> str {
             let what = if o.verdict.status is .Survived { "Survived" } else { "No coverage" }
             out.push("${paint(what, .Bold, colour)} ${m.edit.mutator.name()} ${m.file}:${m.from.line}:${m.from.column}\n${difference(f, m, colour)}")
             let by = o.verdict.covered_by
-            if by.len() > 0 {
-                let more = if by.len() > 3 { " and ${by.len() - 3} more" } else { "" }
-                let names = std.text.join([by[i].clone() for i in 0..std.num.min(by.len(), 3)], ", ")
+            if by.len() > 0 && most > 0 {
+                let more = if by.len() > most { " and ${by.len() - most} more" } else { "" }
+                let names = std.text.join([by[i].clone() for i in 0..std.num.min(by.len(), most)], ", ")
                 out.push(paint("Reached by $names$more\n", .Dim, colour))
             }
             out.push("\n")
         }
     }
+    out
+}
+
+fn Report.table(r: Report, colour: bool, skip_full: bool) -> str {
+    let out = ""
     let width: u64 = 9
     for f in r.files { width = std.num.max(width, f.path.len()) }
     let head = "${pad("File", width, false)}   Score"
@@ -174,9 +192,8 @@ pub fn Report.text(r: Report, colour: bool) -> str {
     out.push(row("All files", width, r.tally(""), r.thresholds, colour))
     for f in r.files {
         let t = r.tally(f.path)
-        if t.valid() + t.errors + t.ignored > 0 { out.push(row(f.path, width, t, r.thresholds, colour)) }
+        if t.valid() + t.errors + t.ignored > 0 && !(skip_full && t.score() == .Some(10_000)) { out.push(row(f.path, width, t, r.thresholds, colour)) }
     }
-    out.push("\n${counted(r.tally("").valid(), "mutant")} scored in ${r.elapsed_ms / 1000}.${r.elapsed_ms / 100 % 10} s${if r.kept > 0 { ", ${r.kept} of them from earlier runs" } else { "" }}\n")
     out
 }
 

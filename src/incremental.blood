@@ -6,7 +6,7 @@
 namespace pathogen
 
 /// Changes when the file or the way Pathogen judges a mutant does. Files with another one aren't used.
-const PAST_FORMAT: u64 = 1
+const PAST_FORMAT: u64 = 2
 
 /// A test, and the hash of the code it reached.
 @derive(std.Json, Eq)
@@ -19,6 +19,8 @@ struct PastRun {
     /// The hash of all code that can be mutated, and of the manifests.
     code: str
     timeout: u64
+    /// What a test's own time was multiplied by for its limit, in percent.
+    factor: u64
     /// Tests went on after one failed.
     thorough: bool
     tests: Vec<PastTest>
@@ -64,6 +66,8 @@ fn Past.write(p: Past, path: str) needs { std.sys.Fs } fails { std.sys.IoError }
     std.sys.write_text("$path.new", std.json.encode(p))?
     std.sys.Fs.rename("$path.new", path)?
 }
+
+fn percents(factor: f64) -> u64 { (factor * 100.0 + 0.5).to_u64() }
 
 fn short_hash(text: str) -> str {
     let hash = std.hash.blake3(std.bytes.of_str(text))
@@ -161,24 +165,24 @@ fn PastRun.since(then: PastRun, run: PastRun, now: Baseline) -> Since {
     Since { fresh, same, same_code: then.code == run.code }
 }
 
-fn step(r: PastResult, run: PastRun, since: Since, now: Baseline, timeout: u64, thorough: bool) -> Step {
+fn step(r: PastResult, run: PastRun, since: Since, now: Baseline, asked: PastRun) -> Step {
     let killed_by = [n.clone() for n in run.names(r.killed_by) if since.same.contains(n)]
     let covered_by = [n.clone() for n in run.names(r.covered_by) if since.same.contains(n)]
     let status = status_named(r.status)
     match status {
         .Killed => {
             // Someone who wants every test that notices gets just that.
-            if killed_by.is_empty() || (thorough && !(run.thorough && since.fresh.is_empty())) { return .Test }
+            if killed_by.is_empty() || (asked.thorough && !(run.thorough && since.fresh.is_empty())) { return .Test }
             let first = run.names(r.killed_by)[0].clone()
             let reason = if killed_by[0] == first { r.reason.clone() } else { "" }
             // A test that changed most likely still reaches this, but it hasn't been asked.
             .Keep(Verdict { status, killed_by, covered_by: [n.clone() for n in run.names(r.covered_by) if now.cones.contains(n)], reason })
         }
-        .Timeout => if timeout <= run.timeout && covered_by.len() == r.covered_by.len() {
+        .Timeout => if asked.timeout <= run.timeout && asked.factor <= run.factor && covered_by.len() == r.covered_by.len() {
             .Keep(Verdict { status, killed_by: [], covered_by, reason: r.reason.clone() })
         } else { .Test }
         .Survived | .NoCoverage => {
-            if timeout < run.timeout { return .Test }
+            if asked.timeout < run.timeout || asked.factor < run.factor { return .Test }
             if since.fresh.is_empty() { return .Keep(passed_all(covered_by)) }
             if since.fresh.len() == now.names.len() || since.fresh.len() > MOST_ASKED { return .Test }
             .Ask { tests: since.fresh.clone(), passed: covered_by }
@@ -214,7 +218,7 @@ fn Past.steps(past: Past, mutants: Vec<Mutant>, keys: Vec<str>, run: PastRun, no
         let key = "${m.file}\n${keys[m.id]}"
         if keys[m.id].is_empty() || !known.contains(key) { continue }
         let r = past.results[known.get(key) ?? 0]
-        out.insert(m.id, step(r, past.runs[r.run], since[r.run], now, run.timeout, run.thorough))
+        out.insert(m.id, step(r, past.runs[r.run], since[r.run], now, run))
     }
     out
 }

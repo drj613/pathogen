@@ -6,6 +6,8 @@ namespace pathogen
 struct TestRun {
     choices: Vec<Choice> = []
     refusals: Vec<Refusal> = []
+    /// How long the tests took that weren't answered from the cache.
+    slowest: Vec<Time> = []
     compiler_hash: str = ""
     /// Set when Blood refuses the command itself.
     error: str = ""
@@ -25,6 +27,9 @@ struct Choice {
 
 @derive(std.Json)
 struct Observation { stop: str, detail: str = "" }
+
+@derive(std.Json)
+struct Time { name: str, elapsed_ms: u64 }
 
 @derive(std.Json)
 struct Refusal { why: str = "" }
@@ -67,10 +72,13 @@ struct Baseline { cones: Map<str, str>, names: Vec<str> }
 /// How to call the compiler.
 ///
 /// With `thorough`, tests go on after one fails.
-struct Tool { blood: str, tests: Vec<str>, timeout: u64, thorough: bool }
+struct Tool { blood: str, tests: Vec<str>, limits: Limits, thorough: bool }
 
 /// No run may take longer than this. Tests have a limit of their own, so this is for the rest.
 const LONGEST_RUN_NS: u64 = 900_000_000_000
+
+/// More than any project has tests, to get the time of each.
+const MOST_TIMES: str = "1000000"
 
 fn Tool.command(t: Tool, dir: str, verb: str) -> std.sys.Command {
     let cmd = std.sys.command(t.blood)
@@ -92,7 +100,11 @@ fn Tool.list(t: Tool, dir: str) -> TestRun needs { std.sys.Process } fails { std
 fn Tool.ask(t: Tool, dir: str, flag: str) -> TestRun needs { std.sys.Process } fails { std.sys.IoError, Problem } {
     let cmd = t.command(dir, "test")
     // Blood takes no time limit when it only lists.
-    if flag != "--list" { for a in ["--timeout", "${t.timeout}"] { std.sys.arg(mut cmd, a) } }
+    if flag != "--list" {
+        for a in ["--timeout", "${t.limits.usual}"] { std.sys.arg(mut cmd, a) }
+        for name in t.limits.own.keys() { for a in ["--timeout", "$name=${t.limits.own.get(name) ?? t.limits.usual}"] { std.sys.arg(mut cmd, a) } }
+    }
+    if flag.is_empty() { for a in ["--slowest", MOST_TIMES] { std.sys.arg(mut cmd, a) } }
     if !flag.is_empty() { std.sys.arg(mut cmd, flag) }
     for a in t.tests { std.sys.arg(mut cmd, a) }
     let out = try { std.sys.Process.run_status(cmd)? } catch {
@@ -127,15 +139,19 @@ fn last_lines(first: str, second: str) -> str {
     std.text.join([lines[i].clone() for i in from..lines.len()], "\n")
 }
 
+fn Choice.stop(c: Choice) -> str { if c.observation is .Some(o) { o.stop.clone() } else { "" } }
+
+fn TestRun.is_empty(run: TestRun) -> bool { run.choices.is_empty() && !run.refusals.any({ r => r.why != "no matching tests" }) }
+
 /// The run without changes. Every test has to pass, or a failure would say nothing about a mutant.
 fn Baseline.of(run: TestRun) -> Baseline fails { Problem } {
-    if run.choices.is_empty() && !run.refusals.any({ r => r.why != "no matching tests" }) { fail Problem { message: "there are no tests to run" } }
+    if run.is_empty() { fail Problem { message: "there are no tests to run" } }
     if run.refusals.len() > 0 { fail Problem { message: "the project doesn't compile as it is:\n${run.refusals[0].why}" } }
     let bad: Vec<str> = []
     let cones: Map<str, str> = Map.new()
     for c in run.choices {
         cones.insert(c.name.clone(), c.cone.clone())
-        let stop = if c.observation is .Some(o) { o.stop.clone() } else { "" }
+        let stop = c.stop()
         if !c.refusal.is_empty() { bad.push("${c.name}: ${c.refusal}") } else if stop == "Timeout" { bad.push("${c.name}: ran out of time (see --timeout)") } else if stop != "Complete" { bad.push("${c.name}: failed") }
     }
     if bad.len() > 0 { fail Problem { message: "tests have to pass before anything is changed, and these don't:\n  ${std.text.join(bad, "\n  ")}" } }

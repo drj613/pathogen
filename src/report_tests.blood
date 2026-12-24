@@ -69,3 +69,31 @@ test "the markdown has a table and the changes nobody noticed" {
     assert text.contains("<summary>a.blood: 2 mutants not noticed</summary>") && text.contains(", survived:\n\n```diff\n-     a < 5")
     assert text.ends_with("```\n\n</details>\n")
 }
+
+test "the text shows only what's asked for" {
+    let r = sample()?
+    assert r.text_with(false, TextReporter {}) == r.text(false)
+    let short = r.text_with(false, TextReporter { mutants: false })
+    assert short.starts_with("File ") && short.contains("a.blood     50.00") && !short.contains("Survived EqualityOperator")
+    let list = r.text_with(false, TextReporter { table: false })
+    assert list.starts_with("No coverage FunctionBody") && !list.contains("All files") && list.ends_with("4 mutants scored in 1.2 s\n")
+    assert r.text_with(false, TextReporter { max_tests: 1 }).contains("Reached by t1 and 3 more\n")
+    assert r.text_with(false, TextReporter { max_tests: 4 }).contains("Reached by t1, t2, t3, t4\n")
+    assert !r.text_with(false, TextReporter { max_tests: 0 }).contains("Reached by")
+}
+
+test "files with a full score can stay out of the table" {
+    let r = sample()?
+    assert r.text_with(false, TextReporter { skip_full: true }).contains("a.blood ")
+    for i in 0..r.outcomes.len() { r.outcomes[i].verdict = Verdict.plain(.Killed, "") }
+    assert r.text_with(false, TextReporter { skip_full: false }).contains("a.blood ")
+    let text = r.text_with(false, TextReporter { skip_full: true })
+    assert !text.contains("a.blood") && text.contains("All files  100.00")
+}
+
+test "files no test reaches are named" {
+    let r = sample()?
+    assert !r.text(false).contains("No test reaches")
+    for i in 0..r.outcomes.len() { r.outcomes[i].verdict = Verdict.plain(if i == 0 { Status.CompileError } else { .NoCoverage }, "") }
+    assert r.text(false).contains("\nNo test reaches any mutant in a.blood\n")
+}

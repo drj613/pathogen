@@ -29,6 +29,9 @@ pub fn Tally.detected(t: Tally) -> u64 { t.killed + t.timeout }
 /// Mutants that count towards the score.
 pub fn Tally.valid(t: Tally) -> u64 { t.detected() + t.survived + t.no_coverage }
 
+/// Whether there's something to score and no test reaches any of it.
+fn Tally.is_bare(t: Tally) -> bool { t.valid() > 0 && t.no_coverage == t.valid() }
+
 /// The share of valid mutants the tests noticed, in hundredths of a percent and rounded down.
 /// `.None` if there are none.
 pub fn Tally.score(t: Tally) -> Option<u64> {

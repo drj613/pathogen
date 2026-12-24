@@ -1,0 +1,67 @@
+namespace pathogen
+
+test "a test gets a share of its own time on top" {
+    let times: Map<str, u64> = Map.new()
+    times.insert("quick", 66)
+    times.insert("some", 67)
+    times.insert("slow", 8000)
+    let l = limits(times, 5, 1.5)
+    assert l.usual == 5 && !l.own.contains("quick") && l.own.get("some")? == 6 && l.own.get("slow")? == 18
+    assert limits(times, 2, 1.0).own.get("slow")? == 11
+    let some = l.only(["slow", "quick", "gone"])
+    assert some.usual == 5 && some.own.len() == 1 && some.own.get("slow")? == 18
+    assert l.only([]).own.is_empty()
+}
+
+/// Stands in for `blood`: `quick` takes no time, `slow` takes 6 seconds and says so. It refuses a
+/// limit for a test that isn't there or wasn't asked for. Nothing runs twice if `cached` is there.
+const FAKE_TIMES: str = r#"#!/bin/sh
+echo "$*" >> "$0.log"
+case "$*" in *gone=*) echo '{"choices":[],"refusals":[{"why":"timeout does not name a selected test"}]}'; exit ;; esac
+limit=5
+case "$*" in *slow=15*) limit=15 ;; *"--timeout 300"*) limit=300 ;; esac
+stop=Complete
+[ $limit = 5 ] && stop=Timeout
+quick='{"name":"quick","cone":"1","observation":{"stop":"Complete"}},'
+case "$*" in *" slow") quick= ;; esac
+times='{"name":"quick","elapsed_ms":1},{"name":"slow","elapsed_ms":'$([ $limit = 5 ] && echo 5000 || echo 6000)'}'
+case "$*" in *" slow") times='{"name":"slow","elapsed_ms":6000}' ;; esac
+[ -f cached ] && times=
+echo "{\"choices\":[$quick{\"name\":\"slow\",\"cone\":\"2\",\"observation\":{\"stop\":\"$stop\"}}],\"refusals\":[],\"slowest\":[$times]}"
+"#
+
+test "a slow test gets the time it needs, and the next run knows" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        put(root, "blood.sh", FAKE_TIMES)?
+        let cmd = std.sys.command("chmod")
+        for a in ["+x", "$root/blood.sh"] { std.sys.arg(mut cmd, a) }
+        let _ = std.sys.Process.run_status(cmd)?
+        let tool = Tool { blood: "$root/blood.sh", tests: [], limits: Limits { usual: 5, own: Map.new() }, thorough: false }
+        let m = measure(tool, root, Map.new(), 1.5)?
+        assert m.times.len() == 2 && m.times.get("slow")? == 6000 && m.tool.limits.own.len() == 1 && m.tool.limits.own.get("slow")? == 15
+        assert Baseline.of(m.run)?.names == ["quick", "slow"]
+        assert std.sys.Fs.read_text("$root/blood.sh.log")? == "test --json --timeout 5 --slowest 1000000\ntest --json --timeout 300 --slowest 1000000 slow\ntest --json --timeout 5 --timeout slow=15 --slowest 1000000\n"
+        // With the times at hand, once is enough. A test that's gone doesn't matter.
+        put(root, "cached", "")?
+        put(root, "blood.sh.log", "")?
+        m.times.insert("gone", 9000)
+        let again = measure(tool, root, m.times, 1.5)?
+        assert again.tool.limits == m.tool.limits && again.times.len() == 2
+        assert std.sys.Fs.read_text("$root/blood.sh.log")? == "test --json --list\ntest --json --timeout 5 --timeout slow=15 --slowest 1000000\n"
+    }
+}
+
+test "times are optional" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        assert read_times(t.path()).is_empty()
+        put(t.path(), TIMES_FILE, "[")?
+        assert read_times(t.path()).is_empty()
+        put(t.path(), TIMES_FILE, "{\"a\":3}")?
+        assert read_times(t.path()).get("a")? == 3
+    }
+}

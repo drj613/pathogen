@@ -16,6 +16,7 @@ test "settings that can't work are refused" {
     assert config_error(r#"{"excludeMutators":["Nope"]}"#)?.contains("Nope")
     assert config_error(r#"{"reporters":["pdf"]}"#)?.contains("pdf")
     assert config_error(r#"{"timeout":0}"#)?.contains("timeout")
+    assert config_error(r#"{"timeoutFactor":0.9}"#)?.contains("timeoutFactor") && config_error(r#"{"timeoutFactor":1}"#)? == ""
     assert config_error(r#"{"thresholds":{"high":50,"low":60}}"#)?.contains("low")
     assert config_error(r#"{"thresholds":{"high":80,"low":80,"break":100}}"#)? == ""
     assert config_error(r#"{"thresholds":{"break":101}}"#)? != ""
@@ -32,7 +33,7 @@ test "a settings file is optional, and a mistake in it is named" {
         let t = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move t)
         let path = t.join("pathogen.json")?
-        assert Config.read(path)?.timeout == 10
+        assert Config.read(path)?.timeout == 5
         std.sys.write_text(path, r#"{"timeout": 3, "thresholds": {"break": 70}}"#)?
         let c = Config.read(path)?
         assert c.timeout == 3 && c.thresholds == Thresholds { fail_below: 70 }
@@ -43,4 +44,14 @@ test "a settings file is optional, and a mistake in it is named" {
         } catch { Problem { message } => message.clone() }
         assert said.contains("timeouts")
     }
+}
+
+test "levels" {
+    assert config_error(r#"{"level":"most"}"#)?.contains("most") && config_error(r#"{"level":"Basic"}"#)? == ""
+    assert Config {}.uses(.MethodCall) && !Config { level: "standard" }.uses(.MethodCall)
+    assert Config { level: "standard" }.uses(.EqualityOperator) && !Config { level: "basic" }.uses(.EqualityOperator)
+    assert Config { level: "standard" }.uses(.FunctionBody) && Config { level: "BASIC" }.uses(.FunctionBody)
+    assert !Config { level: "basic", exclude_mutators: ["FunctionBody"] }.uses(.FunctionBody)
+    // Naming mutators says it all.
+    assert Config { level: "basic", mutators: ["MethodCall"] }.uses(.MethodCall)
 }

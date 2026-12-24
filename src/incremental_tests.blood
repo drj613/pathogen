@@ -7,7 +7,7 @@ fn saw(tests: Vec<(str, str)>) -> Baseline {
 }
 
 fn past_run(tests: Vec<(str, str)>) -> PastRun {
-    PastRun { code: "code", timeout: 10, thorough: false, tests: [PastTest { name: n.clone(), cone: c.clone() } for (n, c) in tests] }
+    PastRun { code: "code", timeout: 10, factor: 150, thorough: false, tests: [PastTest { name: n.clone(), cone: c.clone() } for (n, c) in tests] }
 }
 
 /// The tests `a`, `b` and `c` as they were.
@@ -19,7 +19,8 @@ fn result(status: str, killed_by: Vec<u64>, covered_by: Vec<u64>) -> PastResult 
 
 fn decided(r: PastResult, now: Baseline, timeout: u64) -> Step {
     let then = before()
-    step(r, then, then.since(PastRun { code: "code", timeout, thorough: false, tests: [] }, now), now, timeout, false)
+    let asked = PastRun { code: "code", timeout, factor: 150, thorough: false, tests: [] }
+    step(r, then, then.since(asked, now), now, asked)
 }
 
 test "a kill holds as long as one of the tests that failed is the same" {
@@ -33,11 +34,12 @@ test "a full list of tests that notice needs all of them asked" {
     let r = result("Killed", [0], [0, 1])
     let all = saw([("a", "1"), ("b", "2"), ("c", "3")])
     let then = before()
-    assert step(r, then, then.since(then, all), all, 10, true) == .Test
+    let asked = PastRun { code: "code", timeout: 10, factor: 150, thorough: true, tests: [] }
+    assert step(r, then, then.since(then, all), all, asked) == .Test
     then.thorough = true
-    assert step(r, then, then.since(then, all), all, 10, true) is .Keep(_)
+    assert step(r, then, then.since(then, all), all, asked) is .Keep(_)
     let more = saw([("a", "1"), ("b", "2"), ("d", "4")])
-    assert step(r, then, then.since(then, more), more, 10, true) == .Test && step(r, then, then.since(then, more), more, 10, false) is .Keep(_)
+    assert step(r, then, then.since(then, more), more, asked) == .Test && step(r, then, then.since(then, more), more, before()) is .Keep(_)
 }
 
 test "after a mutant was missed, only new and changed tests are asked" {
@@ -65,7 +67,8 @@ test "a change that didn't compile is only believed if no code changed" {
     assert decided(r, all, 10) == .Keep(Verdict.plain(.CompileError, "why"))
     assert decided(r, saw([("a", "9"), ("b", "2")]), 10) == .Test
     let then = before()
-    assert step(r, then, then.since(PastRun { code: "other", timeout: 10, thorough: false, tests: [] }, all), all, 10, false) == .Test
+    let asked = PastRun { code: "other", timeout: 10, factor: 150, thorough: false, tests: [] }
+    assert step(r, then, then.since(asked, all), all, asked) == .Test
     assert decided(result("RuntimeError", [], []), all, 10) == .Test && decided(result("?", [], []), all, 10) == .Test
 }
 
@@ -214,4 +217,17 @@ test "a change that didn't compile is tested again after any change to the code"
 
 test "the hash is BLAKE3, shortened" {
     assert short_hash("") == "af1349b9f5f9a1a6a0404dea36dcc949"
+}
+
+test "a smaller factor doubts what passed, a larger one what ran too long" {
+    let all = saw([("a", "1"), ("b", "2")])
+    let then = before()
+    let asked = before()
+    let cases: Vec<(u64, bool, bool)> = [(150, true, true), (149, false, true), (151, true, false)]
+    for (factor, passed, late) in cases {
+        asked.factor = factor
+        assert (step(result("Survived", [], [0, 1]), then, then.since(asked, all), all, asked) is .Keep(_)) == passed
+        assert (step(result("Timeout", [], [0, 1]), then, then.since(asked, all), all, asked) is .Keep(_)) == late
+    }
+    assert percents(1.5) == 150 && percents(1.0) == 100 && percents(2.29) == 229
 }

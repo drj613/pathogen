@@ -1,0 +1,81 @@
+/// Calls the settings leave alone, such as logging.
+namespace pathogen
+
+/// A call whose name fits one of the patterns. The bytes `lo..hi` go from its name to its `)`.
+@derive(Eq, Show)
+struct QuietCall { name: str, lo: u64, hi: u64 }
+
+/// Whether `pattern` means a call written as `name`. Without a dot, only the last part of the
+/// name counts. Otherwise the pattern has to fit all of it, or its end: `log.*` is also `app.log.info`.
+fn names_call(pattern: str, name: str) -> bool {
+    if !pattern.contains(".") {
+        let parts = name.split(".")
+        return name_matches(pattern, parts[parts.len() - 1])
+    }
+    if name_matches(pattern, name) { return true }
+    for i in 0..name.len() { if name.byte(i) == '.' && name_matches(pattern, name[i + 1..name.len()]) { return true } }
+    false
+}
+
+/// The token a call's name starts at, for the `(` at `open`. That's `open` if it isn't a call.
+fn name_start(s: Source, open: u64, lo: u64) -> u64 {
+    let i = open
+    // Over the types in `decode<Config>(text)`.
+    if i > lo && (s.word(i - 1) == ">" || s.word(i - 1) == ">>") {
+        let depth: u64 = 0
+        while i > lo {
+            i -= 1
+            let w = s.word(i)
+            if w == ">" { depth += 1 } else if w == ">>" { depth += 2 } else if w == "<" { depth -= 1 } else if !(s.tokens[i].kind is .Word) && !one_of(w, [",", ".", "(", ")", "[", "]"]) { return open }
+            if depth == 0 { break }
+        }
+        if depth > 0 { return open }
+    }
+    if i == lo || !(s.tokens[i - 1].kind is .Word) || one_of(s.word(i - 1), LEADING) { return open }
+    i -= 1
+    while i >= lo + 2 && s.word(i - 1) == "." && s.tokens[i - 2].kind is .Word { i -= 2 }
+    i
+}
+
+/// The calls in the file that fit one of `patterns`.
+fn Source.quiet_calls(s: Source, patterns: [str]) -> Vec<QuietCall> {
+    let out: Vec<QuietCall> = []
+    if patterns.is_empty() { return out }
+    for r in Items.of(s).regions {
+        for i in r.lo..r.hi {
+            if s.word(i) != "(" || s.tokens[i].newline { continue }
+            let start = name_start(s, i, r.lo)
+            if start == i { continue }
+            let name = "${s.word(start)}"
+            let k = start + 1
+            while k + 1 < i && s.word(k) == "." {
+                name = "$name.${s.word(k + 1)}"
+                k += 2
+            }
+            if patterns.any({ p => names_call(p, name) }) { out.push(QuietCall { name, lo: s.tokens[start].lo, hi: s.tokens[s.mates[i]].hi }) }
+        }
+    }
+    out
+}
+
+/// The call that keeps this change from being made. That's one the change is in, or one it takes
+/// away together with nothing but other such calls.
+fn quiet_call(s: Source, calls: [QuietCall], e: Edit) -> Option<str> {
+    for c in calls { if e.lo >= c.lo && e.hi <= c.hi { return .Some(c.name.clone()) } }
+    if calls.is_empty() || !(e.mutator is .CallStatement | .BlockStatement | .FunctionBody) || !e.replacement.trim().is_empty() { return .None }
+    let i: u64 = 0
+    while i < s.tokens.len() && s.tokens[i].lo < e.lo { i += 1 }
+    let last: Option<str> = .None
+    while i < s.tokens.len() && s.tokens[i].hi <= e.hi {
+        let end = call_end(s, i, s.tokens.len())
+        if end == i { return .None }
+        let close = end - 1
+        while s.word(close) == "?" { close -= 1 }
+        let found: Option<str> = .None
+        for c in calls { if c.hi == s.tokens[close].hi { found = .Some(c.name.clone()) } }
+        if found is .None { return .None }
+        last = found
+        i = end
+    }
+    last
+}
